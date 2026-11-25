@@ -1,0 +1,13 @@
+diff --git a/fuzzers/fuzzbench/src/lib.rs b/fuzzers/fuzzbench/src/lib.rs
+index e7d8cb3..169a899 100644
+--- a/fuzzers/fuzzbench/src/lib.rs
++++ b/fuzzers/fuzzbench/src/lib.rs
+@@ -201,7 +201,7 @@ pub extern "C" fn libafl_main() {
+     // In case the corpus is empty (on first run), reset
+     if state.must_load_initial_inputs() {
+         state
+-            .load_initial_inputs(&mut fuzzer, &mut executor, &mut mgr, &corpus_dirs)
++            .load_initial_inputs_forced(&mut fuzzer, &mut executor, &mut mgr, &corpus_dirs)
+             .unwrap_or_else(|err| {
+                 panic!(
+                     "Failed to load initial corpus at {:?}: {:?}",

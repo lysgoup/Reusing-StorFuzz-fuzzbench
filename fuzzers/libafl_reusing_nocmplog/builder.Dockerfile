@@ -52,6 +52,12 @@ RUN git clone --branch fuzzbench-in-process \
     cd /libafl-reusing && \
     git checkout ${LIBAFL_REUSING_COMMIT}
 
+# Every seed into the corpus, interesting or not: load_initial_inputs_forced
+# in place of load_initial_inputs, the only change (the two differ in that
+# one flag). Nothing else in the fuzzer is touched.
+COPY libafl_reusing_forced.patch /
+RUN cd /libafl-reusing && git apply /libafl_reusing_forced.patch
+
 # Compile libafl.
 RUN cd /libafl-reusing/fuzzers/reusing_fuzzbench_in_process && \
     unset CFLAGS CXXFLAGS && \

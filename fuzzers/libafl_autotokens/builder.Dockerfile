@@ -57,6 +57,12 @@ RUN cd /libafl-stats && git apply /libafl-stats_dryrun.patch
 COPY libafl-stats_nocmplog.patch /
 RUN cd /libafl-stats && git apply /libafl-stats_nocmplog.patch
 
+# Every seed into the corpus, interesting or not: load_initial_inputs_forced
+# in place of load_initial_inputs, the only change (the two differ in that
+# one flag). Nothing else in the fuzzer is touched.
+COPY libafl-stats_forced.patch /
+RUN cd /libafl-stats && git apply /libafl-stats_forced.patch
+
 # Compile libafl.
 RUN cd /libafl-stats/fuzzers/fuzzbench && \
     unset CFLAGS CXXFLAGS && \

@@ -64,6 +64,12 @@ RUN cd /libafl-ubconfig && \
     git apply /libafl_ubconfig.patch && \
     cp /Cargo.lock fuzzers/fuzzbench/Cargo.lock
 
+# Every seed into the corpus, interesting or not: load_initial_inputs_forced
+# in place of load_initial_inputs, the only change (the two differ in that
+# one flag). Nothing else in the fuzzer is touched.
+COPY libafl_ubconfig_forced.patch /
+RUN cd /libafl-ubconfig && git apply /libafl_ubconfig_forced.patch
+
 # Compile libafl, as libafl_stats does.
 RUN cd /libafl-ubconfig/fuzzers/fuzzbench && \
     unset CFLAGS CXXFLAGS && \

@@ -47,6 +47,12 @@ RUN git clone https://github.com/rub-SoftSec/StorFuzz-LibAFL.git /StorFuzz && \
 COPY storfuzz_dryrun.patch /
 RUN cd /StorFuzz && git apply /storfuzz_dryrun.patch
 
+# Every seed into the corpus, interesting or not: load_initial_inputs_forced
+# in place of load_initial_inputs, the only change (the two differ in that
+# one flag). Nothing else in the fuzzer is touched.
+COPY storfuzz_forced.patch /
+RUN cd /StorFuzz && git apply /storfuzz_forced.patch
+
 RUN cd /StorFuzz/fuzzers/storfuzz_fuzzbench_in_process && \
     unset CFLAGS CXXFLAGS && \
     export LIBAFL_EDGES_MAP_SIZE_MAX=4194304 && \

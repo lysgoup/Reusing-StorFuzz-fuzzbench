@@ -1,0 +1,13 @@
+diff --git a/fuzzers/storfuzz_fuzzbench_in_process/src/lib.rs b/fuzzers/storfuzz_fuzzbench_in_process/src/lib.rs
+index 784ae9f..52914fc 100644
+--- a/fuzzers/storfuzz_fuzzbench_in_process/src/lib.rs
++++ b/fuzzers/storfuzz_fuzzbench_in_process/src/lib.rs
+@@ -427,7 +427,7 @@ fn fuzz(
+     // In case the corpus is empty (on first run), reset
+     if state.must_load_initial_inputs() {
+         state
+-            .load_initial_inputs(&mut fuzzer, &mut executor, &mut mgr, &[seed_dir.clone()])
++            .load_initial_inputs_forced(&mut fuzzer, &mut executor, &mut mgr, &[seed_dir.clone()])
+             .unwrap();
+         println!("We imported {} inputs from disk.", state.corpus().count());
+     }
