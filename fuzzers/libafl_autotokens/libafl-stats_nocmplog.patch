@@ -1,5 +1,42 @@
+diff --git a/fuzzers/fuzzbench/Cargo.toml b/fuzzers/fuzzbench/Cargo.toml
+index 916ae5b..6a10d0d 100644
+--- a/fuzzers/fuzzbench/Cargo.toml
++++ b/fuzzers/fuzzbench/Cargo.toml
+@@ -27,7 +27,7 @@ which = "6.0"
+ [dependencies]
+ libafl = { path = "../../libafl/" }
+ libafl_bolts = { path = "../../libafl_bolts/" }
+-libafl_targets = { path = "../../libafl_targets/", features = ["sancov_pcguard_hitcounts", "sancov_cmplog", "libfuzzer"] }
++libafl_targets = { path = "../../libafl_targets/", features = ["sancov_pcguard_hitcounts", "libfuzzer"] }
+ # TODO Include it only when building cc
+ libafl_cc = { path = "../../libafl_cc/" }
+ clap = { version = "4.0", features = ["default"] }
+diff --git a/fuzzers/fuzzbench/src/bin/libafl_cc.rs b/fuzzers/fuzzbench/src/bin/libafl_cc.rs
+index 972c99c..2e7b974 100644
+--- a/fuzzers/fuzzbench/src/bin/libafl_cc.rs
++++ b/fuzzers/fuzzbench/src/bin/libafl_cc.rs
+@@ -16,8 +16,9 @@ pub fn main() {
+ 
+         dir.pop();
+ 
+-        // Must be always present, even without --libafl
+-        args.push("-fsanitize-coverage=trace-pc-guard,trace-cmp".into());
++        // Must be always present, even without --libafl. No trace-cmp: without
++        // cmplog nothing reads the comparison hooks it would insert.
++        args.push("-fsanitize-coverage=trace-pc-guard".into());
+ 
+         let mut cc = ClangWrapper::new();
+ 
+@@ -33,7 +34,6 @@ pub fn main() {
+             .parse_args(&args)
+             .expect("Failed to parse the command line")
+             .link_staticlib(&dir, "fuzzbench")
+-            .add_pass(LLVMPasses::CmpLogRtn)
+             .run()
+             .expect("Failed to run the wrapped compiler")
+         {
 diff --git a/fuzzers/fuzzbench/src/lib.rs b/fuzzers/fuzzbench/src/lib.rs
-index df36658c..5242af1e 100644
+index df36658..32dcc8e 100644
 --- a/fuzzers/fuzzbench/src/lib.rs
 +++ b/fuzzers/fuzzbench/src/lib.rs
 @@ -24,18 +24,12 @@ use libafl::{
@@ -81,8 +118,8 @@ index df36658c..5242af1e 100644
 -
      // The order of the stages matter!
 -    let mut stages = tuple_list!(calibration, tracing, i2s, power);
-+    // No cmplog (tracing, i2s): libafl_stats with nothing added, the baseline
-+    // StorFuzz and the no-cmplog reusing arm each add one thing to.
++    // No cmplog: no tracing or i2s stage (and, in libafl_cc and Cargo.toml, no
++    // trace-cmp, CmpLogRtn or sancov_cmplog). Everything else is libafl_stats.
 +    let mut stages = tuple_list!(calibration, power);
  
      // Read tokens

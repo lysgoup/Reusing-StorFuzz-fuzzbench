@@ -50,9 +50,10 @@ RUN cd /libafl-stats && git apply /fuzzbench_stats.patch
 COPY libafl-stats_dryrun.patch /
 RUN cd /libafl-stats && git apply /libafl-stats_dryrun.patch
 
-# libafl_stats without its cmplog stages (tracing, i2s): calibration and power
-# only, so it is the baseline StorFuzz (data feedback) and
-# libafl_reusing_nocmplog (reusing stage) each add exactly one thing to.
+# libafl_stats without cmplog, and nothing else changed: no trace-cmp or
+# CmpLogRtn instrumentation (libafl_cc), no sancov_cmplog runtime (Cargo.toml),
+# no tracing or i2s stage (lib.rs). See CMPLOG_ELEMENTS.md. Applied after the
+# two patches above, whose lib.rs changes it builds on.
 COPY libafl-stats_nocmplog.patch /
 RUN cd /libafl-stats && git apply /libafl-stats_nocmplog.patch
 
