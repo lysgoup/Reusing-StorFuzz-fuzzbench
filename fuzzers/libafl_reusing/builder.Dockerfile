@@ -38,14 +38,14 @@ RUN apt-get update && \
         sh /rustup.sh --default-toolchain 1.90.0 -y && \
         rm /rustup.sh
 
-# LibAFL_reusing: the same LibAFL bb579e62 as libafl_stats, plus the reusing
+# LibAFL_reusing: the same LibAFL bb579e62 as libafl_vanilla, plus the reusing
 # stage. fuzzers/reusing_fuzzbench_in_process is fuzzers/fuzzbench with
-# libafl_stats's two patches (stats.toml, dryrun_finish) already applied, so
-# the arms differ only by the reusing stage and its energy split.
-# The commit is on branch storfuzz-comparison (fuzzbench-in-process, where it
-# was made, is merged in there); pinned to it so a later push cannot change
-# this build.
-ARG LIBAFL_REUSING_COMMIT=c8fc39f943f356930cd718f383e8c6377c431ac3
+# libafl_vanilla's four patches (stats.toml, dryrun_finish, no cmplog, no
+# AutoTokens) already applied, so the arms differ only by the reusing stage and
+# its energy split.
+# The commit is on branch storfuzz-comparison; pinned to it so a later push
+# cannot change this build.
+ARG LIBAFL_REUSING_COMMIT=ed5326b6be503e8eeba14cd9cbc62772ad5e57af
 RUN git clone --branch storfuzz-comparison \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing && \
     cd /libafl-reusing && \

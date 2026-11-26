@@ -14,7 +14,7 @@
 #
 """Integration code for LibAFL with the reusing stage (in-process).
 
-libafl_stats plus the reusing stage. It reads the taint scan a reusing_scanner
+libafl_vanilla (no cmplog, no AutoTokens) plus the reusing stage. It reads the taint scan a reusing_scanner
 experiment wrote over the same seed corpus, named by the experiment config's
 reusing_scan_experiment:
   {EXPERIMENT_FILESTORE}/{REUSING_SCAN_EXPERIMENT}/taint_scan/{BENCHMARK}/trial-*
