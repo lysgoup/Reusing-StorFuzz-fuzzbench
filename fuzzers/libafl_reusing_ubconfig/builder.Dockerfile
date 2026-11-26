@@ -45,10 +45,12 @@ RUN if which rustup; then rustup self uninstall -y; fi && \
     rm /rustup.sh
 
 # LibAFL_reusing 7c98c7fd: unibench's reusing arm (4f590eb2) plus the
-# reusing_core cursor save an in-process restart needs. Pinned to the commit,
-# so a later push to the branch cannot change this build.
+# reusing_core cursor save an in-process restart needs, reached through
+# branch storfuzz-comparison (fuzzbench-in-process, where it was made, is
+# merged in there). Pinned to the commit, so a later push to the branch
+# cannot change this build.
 ARG LIBAFL_REUSING_COMMIT=7c98c7fda5c769ab2951db9efddae5d86657a3f0
-RUN git clone --branch fuzzbench-in-process \
+RUN git clone --branch storfuzz-comparison \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing-ubconfig && \
     cd /libafl-reusing-ubconfig && \
     git checkout ${LIBAFL_REUSING_COMMIT}

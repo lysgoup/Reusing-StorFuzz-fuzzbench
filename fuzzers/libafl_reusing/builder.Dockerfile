@@ -42,10 +42,11 @@ RUN apt-get update && \
 # stage. fuzzers/reusing_fuzzbench_in_process is fuzzers/fuzzbench with
 # libafl_stats's two patches (stats.toml, dryrun_finish) already applied, so
 # the arms differ only by the reusing stage and its energy split.
-# Branch fuzzbench-in-process, which the unibench arms' storfuzz-comparison
-# never sees; pinned to a commit so a later push cannot change this build.
+# The commit is on branch storfuzz-comparison (fuzzbench-in-process, where it
+# was made, is merged in there); pinned to it so a later push cannot change
+# this build.
 ARG LIBAFL_REUSING_COMMIT=c8fc39f943f356930cd718f383e8c6377c431ac3
-RUN git clone --branch fuzzbench-in-process \
+RUN git clone --branch storfuzz-comparison \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing && \
     cd /libafl-reusing && \
     git checkout ${LIBAFL_REUSING_COMMIT}
