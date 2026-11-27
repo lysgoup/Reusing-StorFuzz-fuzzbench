@@ -40,22 +40,17 @@ RUN apt-get update && \
 
 # LibAFL_reusing: the same LibAFL bb579e62 as libafl_vanilla, plus the reusing
 # stage. fuzzers/reusing_fuzzbench_in_process is fuzzers/fuzzbench with
-# libafl_vanilla's four patches (stats.toml, dryrun_finish, no cmplog, no
-# AutoTokens) already applied, so the arms differ only by the reusing stage and
-# its energy split.
+# libafl_vanilla's five patches (stats.toml, dryrun_finish, no cmplog, no
+# AutoTokens, every seed into the corpus via load_initial_inputs_forced)
+# already applied, so the arms differ only by the reusing stage and its energy
+# split.
 # The commit is on branch storfuzz-comparison; pinned to it so a later push
 # cannot change this build.
-ARG LIBAFL_REUSING_COMMIT=ed5326b6be503e8eeba14cd9cbc62772ad5e57af
+ARG LIBAFL_REUSING_COMMIT=bfb8cbc051b9202a319b15b3c553dbd8481c6e93
 RUN git clone --branch storfuzz-comparison \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing && \
     cd /libafl-reusing && \
     git checkout ${LIBAFL_REUSING_COMMIT}
-
-# Every seed into the corpus, interesting or not: load_initial_inputs_forced
-# in place of load_initial_inputs, the only change (the two differ in that
-# one flag). Nothing else in the fuzzer is touched.
-COPY libafl_reusing_forced.patch /
-RUN cd /libafl-reusing && git apply /libafl_reusing_forced.patch
 
 # Compile libafl.
 RUN cd /libafl-reusing/fuzzers/reusing_fuzzbench_in_process && \
