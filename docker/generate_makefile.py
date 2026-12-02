@@ -116,7 +116,10 @@ def get_rules_for_image(name, image):
                 section += ' .' + dep
     section += '\n'
     if 'base-' in name:
-        section += '\tdocker pull ubuntu:focal\n'
+        # Refresh the base when the network allows it, but never let a flaky
+        # pull (transient DNS, registry hiccup) kill the build: the image is
+        # in the local store, and FROM pulls it itself if it is not.
+        section += '\tdocker pull ubuntu:focal || true\n'
     section += '\tdocker build \\\n'
     section += '\t--tag ' + os.path.join(BASE_TAG, image['tag']) + ' \\\n'
     # Builds size their parallelism by the core count (make -j, compileall
