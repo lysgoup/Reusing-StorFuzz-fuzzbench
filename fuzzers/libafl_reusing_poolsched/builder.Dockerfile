@@ -43,12 +43,12 @@ RUN apt-get update && \
 # 1 + beta * untried pool share), and on top of it the relaxed non-favored
 # skip (reusing_core::skip) -- 0.95 scaled by the live share of the current
 # favored winners, down to no filter at all when every one is retired, and
-# back to stock once every seed's pool is spent. 65077790 is 710c35cf (the
-# libafl_reusing_poolweight pin) plus exactly the skip commit, so the arms
-# differ only by the relaxation.
+# back to stock once every seed's pool is spent. ed0d0eca is 710c35cf (the
+# libafl_reusing_poolweight pin) plus exactly the skip commit and its log
+# lines, so the arms differ only by the relaxation.
 # The commit is on branch storfuzz-comparison; pinned to it so a later push
 # cannot change this build.
-ARG LIBAFL_REUSING_COMMIT=650777901ce5b8f2f52e35b9e869e95c5b4bf85d
+ARG LIBAFL_REUSING_COMMIT=ed0d0eca8b118f1feb2fcf3cb840cee3af216744
 RUN git clone --branch storfuzz-comparison \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing && \
     cd /libafl-reusing && \
