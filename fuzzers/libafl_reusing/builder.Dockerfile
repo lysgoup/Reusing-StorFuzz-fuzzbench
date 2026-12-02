@@ -46,7 +46,7 @@ RUN apt-get update && \
 # split.
 # The commit is on branch storfuzz-comparison; pinned to it so a later push
 # cannot change this build.
-ARG LIBAFL_REUSING_COMMIT=bfb8cbc051b9202a319b15b3c553dbd8481c6e93
+ARG LIBAFL_REUSING_COMMIT=6b959712b813eec15ce3fcf7edb8cf6baf6843b4
 RUN git clone --branch storfuzz-comparison \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing && \
     cd /libafl-reusing && \
