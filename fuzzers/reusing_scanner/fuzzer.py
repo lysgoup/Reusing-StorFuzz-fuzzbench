@@ -42,6 +42,15 @@ SCANNER_BIN = '/reusing-scanner/bin'
 SCANNER_TOOLS = '/reusing-scanner/tools'
 ABILIST_PATH = '/tmp/reusing_scanner_abilist.txt'
 
+# System-package static archives a benchmark links (-Wl,-Bstatic), which ldd on
+# the fast binary cannot see. They are uninstrumented, so the taint build --
+# its configure link tests included -- must not rename their symbols to dfs$*.
+_SYSTEM_LIB_DIR = '/usr/lib/x86_64-linux-gnu'
+_STATIC_SYSTEM_LIBS = {
+    'proj4_proj_crs_to_crs_fuzzer':
+        ['libssl.a', 'libcrypto.a', 'libsqlite3.a', 'libz.a'],
+}
+
 # Libraries already covered by Angora's built-in abilists.
 _ABILIST_SKIP = {
     'libgcc_s.so', 'libstdc++.so', 'libc.so', 'libm.so', 'libpthread.so',
@@ -83,6 +92,13 @@ def generate_abilist(fast_binary):
     gen_script = os.path.join(SCANNER_TOOLS, 'gen_library_abilist.sh')
     benchmark = os.environ['BENCHMARK']
     libs = _linked_libraries(fast_binary)
+    for archive in _STATIC_SYSTEM_LIBS.get(benchmark, []):
+        path = os.path.join(_SYSTEM_LIB_DIR, archive)
+        if os.path.isfile(path):
+            libs.append(path)
+        else:
+            print(f'[reusing-scanner] WARNING: {path} listed for {benchmark} '
+                  'does not exist; skipped.')
 
     with open(ABILIST_PATH, 'w') as out_f:
         for lib in libs:

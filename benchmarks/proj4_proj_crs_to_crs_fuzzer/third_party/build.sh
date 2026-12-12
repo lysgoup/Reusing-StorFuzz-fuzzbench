@@ -44,7 +44,10 @@ cd ..
 
 # build libtiff.a
 cd libtiff
-./autogen.sh
+# Not ./autogen.sh: after autoreconf it fetches config.guess/config.sub from
+# git.savannah.gnu.org, which now fails (502/timeout); autoreconf -fi installs
+# the toolchain's own copies.
+autoreconf -fi
 ./configure --disable-shared --prefix=$SRC/install
 make -j$(nproc)
 make install
