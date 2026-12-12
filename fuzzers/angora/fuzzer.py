@@ -246,6 +246,23 @@ _PHP_SYMBOLS = [
     "php_base64_encode",
 ]
 
+# systemd v252: glibc/libcrypt functions newer than LLVM 11's DFSan abilist.
+# Without these the taint build's meson has_function link tests fail on the
+# dfs$-renamed calls, report the functions missing, and systemd then defines
+# its own static reallocarray/gettid/... against glibc's declarations.
+_SYSTEMD_LIBC_SYMBOLS = [
+    "copy_file_range",
+    "crypt_gensalt_ra",
+    "crypt_preferred_method",
+    "crypt_ra",
+    "getdents64",
+    "gettid",
+    "memfd_create",
+    "reallocarray",
+    "renameat2",
+    "statx",
+]
+
 # 벤치마크 → 인라인 uninstrumented 심볼 목록
 # (BENCHMARK_TO_ABILISTS의 외부 파일 방식과 병행 동작)
 _BENCHMARK_INLINE_SYMBOLS = {
@@ -260,6 +277,7 @@ _BENCHMARK_INLINE_SYMBOLS = {
     "libjpeg-turbo_libjpeg_turbo_fuzzer":  _LIBJPEG_SIMD_SYMBOLS,
     "openh264_decoder_fuzzer":             _OPENH264_SIMD_SYMBOLS,
     "php_php-fuzz-parser_0dbedb":          _PHP_SYMBOLS,
+    "systemd_fuzz-link-parser":            _SYSTEMD_LIBC_SYMBOLS,
 }
 
 def _append_inline_abilist(abilist_file, benchmark: str) -> int:

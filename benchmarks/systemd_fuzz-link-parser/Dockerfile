@@ -25,6 +25,11 @@ RUN git clone \
         https://github.com/systemd/systemd && \
     cp $SRC/systemd/tools/oss-fuzz.sh $SRC/build.sh && \
     # Move shared libraries and tweak rpath for all $ARCHITECTURE.
-    sed -i '119d;126d' $SRC/build.sh
+    sed -i '119d;126d' $SRC/build.sh && \
+    # oss-fuzz.sh falls back to -fsanitize=$SANITIZER (address) when CFLAGS is
+    # empty, as reusing_scanner's is; ASan's runtime then clashes with the
+    # scanner's DFSan runtime. Drop it for that fuzzer only (after the
+    # line-number deletes above, which this insertion would shift).
+    sed -i '/^flags="-O1/a [ "$FUZZER" = reusing_scanner ] \&\& flags="${flags%% -fsanitize=*}"' $SRC/build.sh
 
 WORKDIR systemd

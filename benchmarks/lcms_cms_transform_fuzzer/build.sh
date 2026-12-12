@@ -15,7 +15,14 @@
 
 cd Little-CMS
 ./autogen.sh
-./configure
+# reusing_scanner's angora-clang does not produce liblcms2.so, and the
+# utilities make builds (transicc, ...) link against it. The fuzzer links the
+# static archive either way.
+if [ "$FUZZER" = "reusing_scanner" ]; then
+  ./configure --disable-shared
+else
+  ./configure
+fi
 make -j $(nproc)
 
 $CXX $CXXFLAGS $SRC/cms_transform_fuzzer.cc -I include/ src/.libs/liblcms2.a \

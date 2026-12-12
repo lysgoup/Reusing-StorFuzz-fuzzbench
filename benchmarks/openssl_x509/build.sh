@@ -21,6 +21,16 @@ then
   CONFIGURE_FLAGS="no-asm"
 fi
 
+# reusing_scanner's angora-clang cannot link loadable modules, which
+# no-shared leaves in: the test modules (test/p_test.so; the fuzzers do not
+# need test/) and the legacy provider (no-module builds it into libcrypto).
+# Its taint build renames C symbols to dfs$*, which the hand-written assembly
+# still calls by the plain name (OPENSSL_cpuid_setup): no-asm, as for MSan.
+if [ "$FUZZER" = "reusing_scanner" ]
+then
+  CONFIGURE_FLAGS="$CONFIGURE_FLAGS no-tests no-module no-asm"
+fi
+
 if [ "$FUZZER" = "centipede" ]
 then
   WITH_FUZZER_LIB="$FUZZER_LIB"
