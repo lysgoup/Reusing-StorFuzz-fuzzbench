@@ -51,10 +51,16 @@ _STATIC_SYSTEM_LIBS = {
         ['libssl.a', 'libcrypto.a', 'libsqlite3.a', 'libz.a'],
 }
 
-# Libraries already covered by Angora's built-in abilists.
+# Libraries already covered by Angora's built-in abilists. libc++ and libc++abi
+# are in it because the taint build links the scanner's own DFSan-instrumented
+# copies: marking the system .so's symbols uninstrumented split one C++ runtime
+# in two -- the target's __cxa_throw/__cxa_allocate_exception/__cxa_begin_catch
+# went to the uninstrumented libc++abi.so while the personality routine was the
+# instrumented copy, so every thrown exception crashed in can_catch (bloaty: 35
+# of 16,243 seeds scanned, the ones that never throw).
 _ABILIST_SKIP = {
     'libgcc_s.so', 'libstdc++.so', 'libc.so', 'libm.so', 'libpthread.so',
-    'libdl.so', 'librt.so', 'ld-linux-x86-64.so'
+    'libdl.so', 'librt.so', 'ld-linux-x86-64.so', 'libc++.so', 'libc++abi.so'
 }
 
 
