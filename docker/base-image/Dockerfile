@@ -40,6 +40,10 @@ RUN cd /tmp/ && \
         --enable-loadable-sqlite-extensions \
         --enable-optimizations \
         > /dev/null && \
+    # compileall -j0 (parallel bytecode compile during `make install`)
+    # deadlocks in this build environment: workers exit, the pool parent
+    # waits forever. Serialize it.
+    sed -i 's/-j0/-j1/g' Makefile && \
     make -j install > /dev/null && \
     rm -r /tmp/Python-$PYTHON_VERSION.tar.xz /tmp/Python-$PYTHON_VERSION && \
     ln -s /usr/local/bin/python3 /usr/local/bin/python && \
