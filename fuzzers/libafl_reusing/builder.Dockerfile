@@ -44,10 +44,11 @@ RUN apt-get update && \
 # AutoTokens, every seed into the corpus via load_initial_inputs_forced)
 # already applied, so the arms differ only by the reusing stage and its energy
 # split.
-# The commit is on branch storfuzz-comparison; pinned to it so a later push
-# cannot change this build.
-ARG LIBAFL_REUSING_COMMIT=6b959712b813eec15ce3fcf7edb8cf6baf6843b4
-RUN git clone --branch storfuzz-comparison \
+# The commit is on branch reusing-restart-cap: storfuzz-comparison's 6b959712
+# (what scheduling-test ran) plus one fix, the stage giving a testcase up after
+# 3 restarts; pinned so a later push cannot change this build.
+ARG LIBAFL_REUSING_COMMIT=e7e10db8daebc898d2263d7a6e25ee543d8c4eaf
+RUN git clone --branch reusing-restart-cap \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing && \
     cd /libafl-reusing && \
     git checkout ${LIBAFL_REUSING_COMMIT}
