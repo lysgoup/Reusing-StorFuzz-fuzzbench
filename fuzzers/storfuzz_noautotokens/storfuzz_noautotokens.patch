@@ -1,0 +1,19 @@
+--- a/fuzzers/storfuzz_fuzzbench_in_process/src/bin/libafl_cc.rs
++++ b/fuzzers/storfuzz_fuzzbench_in_process/src/bin/libafl_cc.rs
+@@ -22,11 +22,13 @@
+         // Must be always present, even without --libafl
+         args.push("-fsanitize-coverage=trace-pc-guard".into());
+ 
++        // No AutoTokens pass: no libafl_token section, so autotokens() in
++        // lib.rs finds none (its section symbols are weak) and returns no
++        // tokens; and no libafl.dict either, since AFL_LLVM_DICT2FILE above is
++        // read only by that pass, so fuzzer.py's -x falls back to the
++        // benchmark's own dictionary alone. The token mutations stay.
+         let mut cc = ClangWrapper::new();
+ 
+-        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+-        cc.add_pass(LLVMPasses::AutoTokens);
+-
+         if let Some(code) = cc
+             .cpp(is_cpp)
+             // silence the compiler wrapper output, needed for some configure scripts.
