@@ -38,16 +38,16 @@ RUN apt-get update && \
         sh /rustup.sh --default-toolchain 1.90.0 -y && \
         rm /rustup.sh
 
-# LibAFL_reusing, branch duo: reusing-restart-cap's e7e10db8 (what
-# libafl_reusing builds) plus its duo crate, two LibAFL Launcher clients per
-# trial over one corpus. The crate's fuzz_reusing is
-# reusing_fuzzbench_in_process's fuzz() and its fuzz_cmplog libafl_cmplog's,
-# copied; reusing_core and the LibAFL library are e7e10db8's, untouched. The
+# LibAFL_reusing, branch storfuzz-comparison: the merge of the duo crate (two
+# LibAFL Launcher clients per trial over one corpus) into the siterank stage
+# libafl_reusing builds (f6cad871: rarest site first, 3-restart cap). The
+# crate's fuzz_reusing is reusing_fuzzbench_in_process's fuzz() and its
+# fuzz_cmplog libafl_cmplog's, copied; reusing_core is f6cad871's. The
 # binary carries cmplog's trace-cmp/CmpLogRtn for the cmplog client; the
 # --duo-mode flag picks the roles (libafl_duo, _reusing2, _cmplog2 share this
 # build). Pinned so a later push cannot change this build.
-ARG LIBAFL_REUSING_COMMIT=0710a883c3b91c6dbe9e2b929b82f709606b1e7a
-RUN git clone --branch duo \
+ARG LIBAFL_REUSING_COMMIT=95a7e408642ed6343e60a42f1f15c5017b3c04e2
+RUN git clone --branch storfuzz-comparison \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing && \
     cd /libafl-reusing && \
     git checkout ${LIBAFL_REUSING_COMMIT}
