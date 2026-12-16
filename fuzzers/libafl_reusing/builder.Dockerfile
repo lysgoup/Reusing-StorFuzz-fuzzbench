@@ -47,8 +47,9 @@ RUN apt-get update && \
 # The commit is on branch storfuzz-comparison: 6b959712 (what scheduling-test
 # ran) plus rarest-site-first visiting (32 values in a row per set, 32 more per
 # find; formerly the libafl_reusing_siterank arm) and the stage giving a
-# testcase up after 3 restarts; pinned so a later push cannot change this build.
-ARG LIBAFL_REUSING_COMMIT=f6cad871e6891371e62773269ca907de7f307ccf
+# testcase up after 3 restarts, then the duo crate merged in (which this arm
+# does not build); pinned so a later push cannot change this build.
+ARG LIBAFL_REUSING_COMMIT=95a7e408642ed6343e60a42f1f15c5017b3c04e2
 RUN git clone --branch storfuzz-comparison \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing && \
     cd /libafl-reusing && \
