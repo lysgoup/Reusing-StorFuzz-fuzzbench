@@ -87,17 +87,37 @@ def _in_dir(path, directory):
     return os.path.realpath(path).startswith(os.path.realpath(directory) + '/')
 
 
+_SYSTEM_SO_DIRS = ('/lib/x86_64-linux-gnu', '/usr/lib/x86_64-linux-gnu')
+
+
+def _system_copy(path):
+    """The system library |path| is a copy of, or None."""
+    for directory in _SYSTEM_SO_DIRS:
+        candidate = os.path.join(directory, os.path.basename(path))
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def _linked_libraries(binary, out):
     """Uninstrumented shared libraries |binary| loads at run time.
 
-    Libraries under |out| are left out: the benchmark builds them itself
-    (systemd's libsystemd-shared), so the taint build instruments them. Their
-    own system dependencies (libmount, libcap) are in ldd's closure and stay.
+    A library under |out| the benchmark built itself (systemd's
+    libsystemd-shared: no system library of that name) is left out, since the
+    taint build instruments it. A library under |out| that is a copy of a
+    system one stays, as that system library: systemd's build copies libmount,
+    libcap, libblkid, ... into $OUT/src/shared beside libsystemd-shared.
     """
     libs = []
     for path in _ldd_paths(binary):
         base = os.path.basename(path).split('.so')[0] + '.so'
-        if base not in _ABILIST_SKIP and not _in_dir(path, out):
+        if base in _ABILIST_SKIP:
+            continue
+        if _in_dir(path, out):
+            path = _system_copy(path)
+            if path is None:
+                continue
+        if path not in libs:
             libs.append(path)
     return libs
 
