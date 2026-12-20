@@ -64,28 +64,70 @@ _ABILIST_SKIP = {
 }
 
 
-def _linked_libraries(binary):
-    """Shared libraries |binary| loads at run time, from ldd."""
+def _ldd_paths(binary):
+    """Paths of every shared library |binary| loads at run time (ldd: the
+    whole closure, dependencies of dependencies included)."""
     result = subprocess.run(['ldd', binary],
                             capture_output=True,
                             text=True,
                             check=False)
-    libs = []
+    paths = []
     for line in result.stdout.splitlines():
         # "libz.so.1 => /lib/x86_64-linux-gnu/libz.so.1 (0x...)"
         parts = line.split('=>')
         if len(parts) != 2:
             continue
         path = parts[1].split('(')[0].strip()
-        if not path or not os.path.isfile(path):
-            continue
+        if path and os.path.isfile(path):
+            paths.append(path)
+    return paths
+
+
+def _in_dir(path, directory):
+    return os.path.realpath(path).startswith(os.path.realpath(directory) + '/')
+
+
+def _linked_libraries(binary, out):
+    """Uninstrumented shared libraries |binary| loads at run time.
+
+    Libraries under |out| are left out: the benchmark builds them itself
+    (systemd's libsystemd-shared), so the taint build instruments them. Their
+    own system dependencies (libmount, libcap) are in ldd's closure and stay.
+    """
+    libs = []
+    for path in _ldd_paths(binary):
         base = os.path.basename(path).split('.so')[0] + '.so'
-        if base not in _ABILIST_SKIP:
+        if base not in _ABILIST_SKIP and not _in_dir(path, out):
             libs.append(path)
     return libs
 
 
-def generate_abilist(fast_binary):
+def _keep_fast_libraries(fast_binary, out):
+    """Give the fast binary its own copy of the shared libraries the benchmark
+    built into |out|.
+
+    The taint build writes the same libraries to the same paths (systemd:
+    $OUT/src/shared/libsystemd-shared-251.so, found through the fuzzer's
+    RUNPATH $ORIGIN/src/shared), so without this the fast binary would load the
+    DFSan-instrumented copy and die at once on __dfsan_retval_tls, with
+    taint_scan waiting for its forkserver forever. The copies go to
+    $OUT/fast_libs (they find each other there through their own RUNPATH
+    $ORIGIN) and the fast binary's RUNPATH is pointed at it.
+    """
+    libs = [p for p in _ldd_paths(fast_binary) if _in_dir(p, out)]
+    if not libs:
+        return
+    keep_dir = os.path.join(out, 'fast_libs')
+    os.makedirs(keep_dir, exist_ok=True)
+    for path in libs:
+        shutil.copy2(path, os.path.join(keep_dir, os.path.basename(path)))
+    subprocess.run(['patchelf', '--set-rpath', '$ORIGIN/fast_libs', fast_binary],
+                   check=True)
+    print(f'[reusing-scanner] fast binary loads {len(libs)} libs from $OUT; '
+          f'kept in {keep_dir}: {[os.path.basename(p) for p in libs]}')
+
+
+def generate_abilist(fast_binary, out):
     """DFSan abilist for the taint build.
 
     Discard for every shared library the fast build actually loads -- those
@@ -93,11 +135,12 @@ def generate_abilist(fast_binary):
     the loaded ones: a system copy of a library the benchmark also builds from
     source (zlib, libxml2, ...) must not mark the instrumented copy's symbols
     uninstrumented. Then the angora tables for what links statically from
-    system packages or assembly.
+    system packages or assembly. Must run while the fast build's libraries are
+    still in |out|, so that ldd follows them to their system dependencies.
     """
     gen_script = os.path.join(SCANNER_TOOLS, 'gen_library_abilist.sh')
     benchmark = os.environ['BENCHMARK']
-    libs = _linked_libraries(fast_binary)
+    libs = _linked_libraries(fast_binary, out)
     for archive in _STATIC_SYSTEM_LIBS.get(benchmark, []):
         path = os.path.join(_SYSTEM_LIB_DIR, archive)
         if os.path.isfile(path):
@@ -155,12 +198,16 @@ def build():
         utils.build_benchmark(fast_env)
     fast_binary = os.path.join(out, fuzz_target + '.fast')
     shutil.move(os.path.join(out, fuzz_target), fast_binary)
+    # Both need the fast build's libraries still in $OUT.
+    abilist = generate_abilist(fast_binary, out)
+    _keep_fast_libraries(fast_binary, out)
 
     # Remove what the first build added to $OUT so the second build.sh does
     # not trip on already-existing paths (e.g. mkdir /out/seeds/).
     for item in os.listdir(out):
         if item in out_before or item in (fuzz_target + '.fast',
-                                          'cmpid_fast.txt', 'cmpid_fast.map'):
+                                          'cmpid_fast.txt', 'cmpid_fast.map',
+                                          'fast_libs'):
             continue
         item_path = os.path.join(out, item)
         if os.path.isdir(item_path):
@@ -172,7 +219,7 @@ def build():
     taint_env = base_env.copy()
     taint_env['USE_TRACK'] = '1'
     taint_env['FUZZER_LIB'] = '/libfuzzer-harness-taint.a'
-    taint_env['ANGORA_TAINT_RULE_LIST'] = generate_abilist(fast_binary)
+    taint_env['ANGORA_TAINT_RULE_LIST'] = abilist
     print('[build] Building taint binary')
     # The builder image's /usr/local/lib/libc++{,abi}.a conflict with the
     # DFSan-instrumented libc++ the track link brings; hide them meanwhile.
