@@ -203,9 +203,14 @@ def build():
     base_env['CC'] = f'{SCANNER_BIN}/angora-clang'
     base_env['CXX'] = f'{SCANNER_BIN}/angora-clang++'
     base_env['LD'] = f'{SCANNER_BIN}/angora-clang'
-    # Let angora-clang manage its own flags; clear FuzzBench defaults.
-    base_env['CFLAGS'] = ''
-    base_env['CXXFLAGS'] = ''
+    # Let angora-clang manage its own flags; clear FuzzBench defaults -- all
+    # but FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION, which every fuzzing arm
+    # builds with. Without it the scanned binary is not the fuzzed one:
+    # openthread keeps its UDP checksum and MAC/MLE decryption (seed packets
+    # never reach CoAP), libxml2 randomizes its hash seed, and libjpeg-turbo
+    # does not compile (cdjpeg.h's max_pixels).
+    base_env['CFLAGS'] = '-DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION'
+    base_env['CXXFLAGS'] = '-DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION'
     base_env['ANGORA_PASS_LOG_DIR'] = out
 
     # --- fast binary ---
