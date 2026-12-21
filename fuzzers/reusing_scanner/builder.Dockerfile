@@ -49,7 +49,7 @@ ENV PATH="/root/.cargo/bin:$PATH"
 
 # Pinned: the scan output must come from a known scanner, the way the
 # unibench workdirs name theirs (..._scanner-90986c8_...).
-ARG SCANNER_COMMIT=986754e6e2764c2e3f3ac43f8f471ca419188bdf
+ARG SCANNER_COMMIT=6cc4cadb3d6e04d1400c767ad12b039329dd65d3
 RUN git clone https://github.com/lysgoup/Reusing_scanner.git /scanner_src && \
     git -C /scanner_src checkout ${SCANNER_COMMIT}
 
