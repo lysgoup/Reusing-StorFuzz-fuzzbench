@@ -48,8 +48,9 @@ RUN apt-get update && \
 # ran) plus rarest-site-first visiting (32 values in a row per set, 32 more per
 # find; formerly the libafl_reusing_siterank arm) and the stage giving a
 # testcase up after 3 restarts, then the duo crate merged in (which this arm
-# does not build); pinned so a later push cannot change this build.
-ARG LIBAFL_REUSING_COMMIT=95a7e408642ed6343e60a42f1f15c5017b3c04e2
+# does not build), then the no-rarity and no-energy ablations (off unless
+# --reusing-ablation asks); pinned so a later push cannot change this build.
+ARG LIBAFL_REUSING_COMMIT=fd993cbaf32b325d23701009804bc9c25ede9bbf
 RUN git clone --branch storfuzz-comparison \
         https://github.com/lysgoup/LibAFL_reusing.git /libafl-reusing && \
     cd /libafl-reusing && \
