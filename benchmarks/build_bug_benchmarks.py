@@ -46,7 +46,7 @@ RESULT_COLUMNS = ('benchmark', 'fuzzer', 'status', 'seconds', 'log', 'error')
 ERROR_REGEX = re.compile(r'fatal error|\berror:|^ERROR:|undefined reference|'
                          r'No such file or directory')
 ERROR_NOISE = ('registry cache importer', 'failed to solve',
-               'cannot install while Rust is installed')
+               'cannot install while Rust is installed', 'message bus')
 
 _print_lock = threading.Lock()
 

@@ -13,8 +13,9 @@
 
 Each row becomes benchmarks/bug_<project>_<hash>/, made by
 oss_fuzz_benchmark_integration.integrate_benchmark and then marked
-`type: bug`. Rows whose benchmark directory already exists are skipped, so the
-script can be rerun after a partial failure.
+`type: bug`. Rows whose benchmark directory already exists are not integrated
+again, so the script can be rerun after a partial failure; their Dockerfile is
+only brought up to date (patch_dockerfile).
 
 Usage (from the repo root):
   PYTHONPATH=. python3 benchmarks/integrate_bug_benchmarks.py
@@ -22,6 +23,7 @@ Usage (from the repo root):
 """
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -93,14 +95,59 @@ def use_local_oss_fuzz(oss_fuzz_dir):
     integration.OSS_FUZZ_REPO_URL = oss_fuzz_dir
 
 
+TOOLCHAIN_MARKER = '# bug-benchmark toolchain'
+# The pinned base-builder is Ubuntu 20.04 with CMake 3.21 and autoconf 2.69,
+# while the projects' HEAD commits are written for OSS-Fuzz's 24.04 image:
+# arrow, assimp, leveldb, osquery and poco ask for CMake 3.22 to 3.26, and
+# imagemagick and php for autoconf 2.71. Both go to /usr/local, ahead of any
+# copy the project's own Dockerfile installs with apt.
+TOOLCHAIN_STEP = f"""{TOOLCHAIN_MARKER}
+RUN apt-get update && apt-get install -y curl m4 perl make && \\
+    curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.29.6/cmake-3.29.6-linux-x86_64.tar.gz | \\
+        tar -xz -C /usr/local --strip-components=1 && \\
+    curl -fsSL https://ftp.gnu.org/gnu/autoconf/autoconf-2.71.tar.gz | \\
+        tar -xz -C /tmp && \\
+    cd /tmp/autoconf-2.71 && ./configure --prefix=/usr/local > /dev/null && \\
+    make install > /dev/null && cd / && rm -rf /tmp/autoconf-2.71
+"""
+FROM_REGEX = re.compile(
+    r'^FROM gcr\.io/oss-fuzz-base/base-builder[^@\s]*@(\S+)[^\n]*\n',
+    re.MULTILINE)
+
+
+def patch_dockerfile(dockerfile_path):
+    """Makes the benchmark's Dockerfile buildable on the pinned base-builder.
+    Returns whether it changed. Safe to run again.
+
+    The digest that integrate_benchmark pins is a base-builder image, but it
+    keeps the project's image name, so base-builder-python@<digest> and the
+    like cannot be pulled: the FROM line is made to name base-builder itself.
+    Then TOOLCHAIN_STEP is added right after it."""
+    with open(dockerfile_path, encoding='utf-8') as handle:
+        original = handle.read()
+    match = FROM_REGEX.search(original)
+    if not match:
+        raise ValueError(f'{dockerfile_path}: no pinned base-builder FROM.')
+    from_line = f'FROM gcr.io/oss-fuzz-base/base-builder@{match.group(1)}\n'
+    step = '' if TOOLCHAIN_MARKER in original else TOOLCHAIN_STEP
+    dockerfile = (original[:match.start()] + from_line + step +
+                  original[match.end():])
+    if dockerfile == original:
+        return False
+    with open(dockerfile_path, 'w', encoding='utf-8') as handle:
+        handle.write(dockerfile)
+    return True
+
+
 def integrate(target, name):
     """Integrates |target| as the bug benchmark |name|."""
     commit_date = target['commit_date'] or get_commit_date(
         target['repo'], target['commit'])
     integration.integrate_benchmark(target['project'], target['fuzz_target'],
                                     name, target['commit'], commit_date)
-    yaml_path = os.path.join(benchmark_utils.BENCHMARKS_DIR, name,
-                             'benchmark.yaml')
+    benchmark_dir = os.path.join(benchmark_utils.BENCHMARKS_DIR, name)
+    patch_dockerfile(os.path.join(benchmark_dir, 'Dockerfile'))
+    yaml_path = os.path.join(benchmark_dir, 'benchmark.yaml')
     config = yaml_utils.read(yaml_path)
     config['type'] = benchmark_utils.BenchmarkType.BUG.value
     yaml_utils.write(yaml_path, config)
@@ -152,12 +199,15 @@ def main():
     # every benchmark is pinned whether or not gcloud is installed.
     integration._load_docker_repo = lambda _image: True  # pylint: disable=protected-access
 
-    done, skipped, failed = [], [], []
+    done, skipped, patched, failed = [], [], [], []
     with tempfile.TemporaryDirectory() as temp_dir:
         use_local_oss_fuzz(args.oss_fuzz_dir or temp_dir)
         for target, name in zip(targets, names):
             benchmark_dir = os.path.join(benchmark_utils.BENCHMARKS_DIR, name)
             if os.path.exists(benchmark_dir):
+                # Integrated by an earlier version of this script, perhaps.
+                if patch_dockerfile(os.path.join(benchmark_dir, 'Dockerfile')):
+                    patched.append(name)
                 skipped.append(name)
                 continue
             try:
@@ -169,7 +219,8 @@ def main():
                 failed.append((name, error))
                 logs.error('Failed to integrate %s: %s', name, error)
 
-    print(f'\nIntegrated {len(done)}, skipped {len(skipped)} existing, '
+    print(f'\nIntegrated {len(done)}, skipped {len(skipped)} existing '
+          f'({len(patched)} of them had their Dockerfile updated), '
           f'failed {len(failed)}.')
     for name in done:
         print(f'  + {name}')

@@ -51,3 +51,6 @@ docker/generated.mk
 # Config file
 config.yaml
 saturated_seed
+
+# dub finding
+benchmarks/bug_*
