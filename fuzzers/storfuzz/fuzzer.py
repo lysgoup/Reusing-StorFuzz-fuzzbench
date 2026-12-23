@@ -116,6 +116,25 @@ def prepare_fuzz_environment(input_corpus):
     # Create at least one non-empty seed to start.
     utils.create_seed_file_for_empty_corpus(input_corpus)
 
+# OSS-Fuzz's base-builder demotes these to warnings for every project; a HEAD
+# harness that relies on that (openvpn, wazuh) does not compile with clang 17
+# otherwise. Only what clang 17 knows: an unknown -W option is itself an error
+# under -Werror.
+BUG_BENCHMARK_CFLAGS = [
+    '-Wno-error=implicit-function-declaration',
+    '-Wno-error=implicit-int',
+    '-Wno-error=int-conversion',
+    '-Wno-error=incompatible-function-pointer-types',
+    '-Wno-error=enum-constexpr-conversion',
+    '-Wno-error=deprecated-declarations',
+]
+
+
+def is_bug_hunting_benchmark():
+    """Whether this is a bug_<project>_<hash> benchmark, an OSS-Fuzz project
+    at its HEAD commit (benchmarks/integrate_bug_benchmarks.py)."""
+    return os.environ.get('BENCHMARK', '').startswith('bug_')
+
 
 def build(): # pylint: disable=too-many-branches,too-many-statements
     """Build benchmark."""
@@ -136,9 +155,14 @@ def build(): # pylint: disable=too-many-branches,too-many-statements
 
     cflags = ['--libafl']
     cxxflags = ['--libafl', '--std=c++14']
+    if is_bug_hunting_benchmark():
+        # No -std: these projects pick their own, mostly C++17 or later, and
+        # some hand CXXFLAGS to the C compiler, which rejects it.
+        cflags = ['--libafl'] + BUG_BENCHMARK_CFLAGS
+        cxxflags = cflags
     utils.append_flags('CFLAGS', cflags, new_env)
     utils.append_flags('CXXFLAGS', cxxflags, new_env)
-    utils.append_flags('LDFLAGS', cflags, new_env)
+    utils.append_flags('LDFLAGS', ['--libafl'], new_env)
 
     new_env['FUZZER_LIB'] = '/StorFuzz/stub_rt.a'
     utils.build_benchmark(new_env)

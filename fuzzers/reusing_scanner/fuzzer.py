@@ -64,6 +64,13 @@ _ABILIST_SKIP = {
 }
 
 
+# glibc functions newer than clang 11's built-in DFSan abilist. Without an
+# entry the taint build calls dfs$<name>, which nothing defines: libc++'s
+# condition_variable uses pthread_cond_clockwait (glibc 2.30), and
+# -D_FORTIFY_SOURCE turns explicit_bzero into __explicit_bzero_chk.
+_COMMON_DISCARD_SYMBOLS = ('pthread_cond_clockwait', '__explicit_bzero_chk')
+
+
 def _ldd_paths(binary):
     """Paths of every shared library |binary| loads at run time (ldd: the
     whole closure, dependencies of dependencies included)."""
@@ -170,6 +177,10 @@ def generate_abilist(fast_binary, out):
                   'does not exist; skipped.')
 
     with open(ABILIST_PATH, 'w') as out_f:
+        out_f.write('# glibc functions missing from the built-in abilist\n')
+        for symbol in _COMMON_DISCARD_SYMBOLS:
+            out_f.write(f'fun:{symbol}=uninstrumented\n'
+                        f'fun:{symbol}=discard\n')
         for lib in libs:
             result = subprocess.run([gen_script, lib, 'discard'],
                                     capture_output=True,
