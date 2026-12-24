@@ -1,0 +1,163 @@
+diff --git a/fuzzers/fuzzbench/Cargo.toml b/fuzzers/fuzzbench/Cargo.toml
+index 6a10d0d..c3d2fa8 100644
+--- a/fuzzers/fuzzbench/Cargo.toml
++++ b/fuzzers/fuzzbench/Cargo.toml
+@@ -27,7 +27,7 @@ which = "6.0"
+ [dependencies]
+ libafl = { path = "../../libafl/" }
+ libafl_bolts = { path = "../../libafl_bolts/" }
+-libafl_targets = { path = "../../libafl_targets/", features = ["sancov_pcguard_hitcounts", "libfuzzer"] }
++libafl_targets = { path = "../../libafl_targets/", features = ["sancov_pcguard_hitcounts", "libfuzzer", "cmplog_extended_instrumentation"] }
+ # TODO Include it only when building cc
+ libafl_cc = { path = "../../libafl_cc/" }
+ clap = { version = "4.0", features = ["default"] }
+diff --git a/fuzzers/fuzzbench/src/bin/libafl_cc.rs b/fuzzers/fuzzbench/src/bin/libafl_cc.rs
+index 543ea43..92a11d5 100644
+--- a/fuzzers/fuzzbench/src/bin/libafl_cc.rs
++++ b/fuzzers/fuzzbench/src/bin/libafl_cc.rs
+@@ -34,6 +34,14 @@ pub fn main() {
+             .parse_args(&args)
+             .expect("Failed to parse the command line")
+             .link_staticlib(&dir, "fuzzbench")
++            // RedQueen: AFL++-style cmplog, logging into the AFL++-layout map
++            // (CMPLOG_MAP_EXTENDED) with each comparison's predicate, which
++            // AFLppRedQueen needs. No trace-cmp: the instructions pass takes
++            // its place.
++            .add_pass(LLVMPasses::CmpLogInstructions)
++            .add_pass(LLVMPasses::CmpLogRtn)
++            .add_passes_arg("-cmplog_instructions_extended")
++            .add_passes_arg("-cmplog_routines_extended")
+             .run()
+             .expect("Failed to run the wrapped compiler")
+         {
+diff --git a/fuzzers/fuzzbench/src/lib.rs b/fuzzers/fuzzbench/src/lib.rs
+index 895dc32..0e122e3 100644
+--- a/fuzzers/fuzzbench/src/lib.rs
++++ b/fuzzers/fuzzbench/src/lib.rs
+@@ -24,26 +24,36 @@ use libafl::{
+     fuzzer::{Fuzzer, StdFuzzer},
+     inputs::{BytesInput, HasTargetBytes},
+     monitors::{SimpleMonitor, OnDiskTOMLMonitor},
+-    mutators::{scheduled::havoc_mutations, tokens_mutations, StdMOptMutator, Tokens},
++    mutators::{
++        scheduled::havoc_mutations, token_mutations::AFLppRedQueen, tokens_mutations,
++        StdMOptMutator, Tokens,
++    },
+     observers::{CanTrack, HitcountsMapObserver, TimeObserver},
+     schedulers::{
+         powersched::PowerSchedule, IndexesLenTimeMinimizerScheduler, StdWeightedScheduler,
+     },
+-    stages::{calibrate::CalibrationStage, power::StdPowerMutationalStage},
+-    state::{HasCorpus, StdState},
++    stages::{
++        calibrate::CalibrationStage, mutational::MultiMutationalStage,
++        power::StdPowerMutationalStage, ColorizationStage, IfStage,
++    },
++    state::{HasCorpus, HasCurrentTestcase, StdState},
+     Error, HasMetadata,
+ };
+ use libafl_bolts::{
+     current_time,
+     os::dup2,
++    ownedref::OwnedRefMut,
+     rands::StdRand,
+     shmem::{ShMemProvider, StdShMemProvider},
+-    tuples::{tuple_list, Merge},
++    tuples::{tuple_list, Handled, Merge},
+     AsSlice,
+ };
+ #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+ use libafl_targets::autotokens;
+-use libafl_targets::{libfuzzer_initialize, libfuzzer_test_one_input, std_edges_map_observer};
++use libafl_targets::{
++    cmps::{observers::AFLppCmpLogObserver, stages::AFLppCmplogTracingStage},
++    libfuzzer_initialize, libfuzzer_test_one_input, std_edges_map_observer, CMPLOG_MAP_EXTENDED,
++};
+ #[cfg(unix)]
+ use nix::unistd::dup;
+ 
+@@ -253,6 +263,21 @@ fn fuzz(
+ 
+     let calibration = CalibrationStage::new(&map_feedback);
+ 
++    // Colorization hashes the edge map, so it is built before edges_observer
++    // moves into the executor.
++    let colorization = ColorizationStage::new(&edges_observer);
++
++    // The AFL++-layout cmplog map the extended hooks write into. In-process,
++    // so the observer turns the hooks on for its own runs only
++    // (cmplog_extended_instrumentation sets CMPLOG_ENABLED in pre_exec and
++    // clears it in post_exec).
++    let cmplog_observer = AFLppCmpLogObserver::new(
++        "cmplog",
++        OwnedRefMut::Ref(unsafe { &mut *core::ptr::addr_of_mut!(CMPLOG_MAP_EXTENDED) }),
++        true,
++    );
++    let cmplog_ref = cmplog_observer.handle();
++
+     // Feedback to rate the interestingness of an input
+     // This one is composed by two Feedbacks in OR
+     let mut feedback = feedback_or!(
+@@ -303,6 +328,10 @@ fn fuzz(
+ 
+     let power = StdPowerMutationalStage::new(mutator);
+ 
++    // RedQueen with transforms and arithmetic, as in LibAFL's
++    // fuzzbench_forkserver_cmplog.
++    let rq = MultiMutationalStage::new(AFLppRedQueen::with_cmplog_options(true, true));
++
+     // A minimization+queue policy to get testcasess from the corpus
+     let scheduler = IndexesLenTimeMinimizerScheduler::new(
+         &edges_observer,
+@@ -320,6 +349,8 @@ fn fuzz(
+         ExitKind::Ok
+     };
+ 
++    let mut tracing_harness = harness;
++
+     // Create the executor for an in-process function with one observer for edge coverage and one for the execution time
+     let mut executor = InProcessExecutor::with_timeout(
+         &mut harness,
+@@ -330,10 +361,39 @@ fn fuzz(
+         timeout,
+     )?;
+ 
++    // Trace the original and the colorized input with the cmplog hooks on.
++    let tracing = AFLppCmplogTracingStage::new(
++        InProcessExecutor::with_timeout(
++            &mut tracing_harness,
++            tuple_list!(cmplog_observer),
++            &mut fuzzer,
++            &mut state,
++            &mut mgr,
++            timeout * 10,
++        )?,
++        // Give it more time!
++        cmplog_ref,
++    );
++
++    // Colorization, tracing and RedQueen once per testcase, on its second
++    // scheduling, as in LibAFL's fuzzbench_forkserver_cmplog.
++    let cb = |_fuzzer: &mut _,
++              _executor: &mut _,
++              state: &mut StdState<_, InMemoryOnDiskCorpus<_>, _, _>,
++              _event_manager: &mut _|
++     -> Result<bool, Error> {
++        let testcase = state.current_testcase()?;
++        let res = testcase.scheduled_count() == 1; // let's try on the 2nd trial
++
++        Ok(res)
++    };
++
++    let cmplog = IfStage::new(cb, tuple_list!(colorization, tracing, rq));
++
+     // The order of the stages matter!
+-    // No cmplog: no tracing or i2s stage (and, in libafl_cc and Cargo.toml, no
+-    // trace-cmp, CmpLogRtn or sancov_cmplog). Everything else is libafl_stats.
+-    let mut stages = tuple_list!(calibration, power);
++    // libafl_vanilla plus RedQueen: no tracing or i2s stage, no trace-cmp or
++    // sancov_cmplog; the cmplog IfStage above in their place.
++    let mut stages = tuple_list!(calibration, cmplog, power);
+ 
+     // Read tokens
+     if state.metadata_map().get::<Tokens>().is_none() {
