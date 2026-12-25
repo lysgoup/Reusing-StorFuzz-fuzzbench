@@ -134,6 +134,8 @@ def build(): # pylint: disable=too-many-branches,too-many-statements
     # DISABLED FOR FAIR COMPARISON
     # new_env['AFL_LLVM_DICT2FILE'] = '/out/storfuzz.dict'
 
+    new_env['FUZZER_LIB'] = '/StorFuzz/stub_rt.a'
+
     if libafl_bug_benchmarks.is_bug_hunting_benchmark():
         libafl_bug_benchmarks.set_up_build(new_env)
     else:
@@ -141,7 +143,6 @@ def build(): # pylint: disable=too-many-branches,too-many-statements
         utils.append_flags('CXXFLAGS', ['--libafl', '--std=c++14'], new_env)
         utils.append_flags('LDFLAGS', ['--libafl'], new_env)
 
-    new_env['FUZZER_LIB'] = '/StorFuzz/stub_rt.a'
     utils.build_benchmark(new_env)
 
 

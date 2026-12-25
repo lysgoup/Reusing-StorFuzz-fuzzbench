@@ -52,6 +52,8 @@ def build():
     new_env['ASAN_OPTIONS'] = 'abort_on_error=0:allocator_may_return_null=1'
     new_env['UBSAN_OPTIONS'] = 'abort_on_error=0'
 
+    new_env['FUZZER_LIB'] = f'{LIBAFL_DIR}/stub_rt.a'
+
     if libafl_bug_benchmarks.is_bug_hunting_benchmark():
         libafl_bug_benchmarks.set_up_build(new_env)
     else:
@@ -59,7 +61,6 @@ def build():
         utils.append_flags('CXXFLAGS', ['--libafl', '--std=c++14'], new_env)
         utils.append_flags('LDFLAGS', ['--libafl'], new_env)
 
-    new_env['FUZZER_LIB'] = f'{LIBAFL_DIR}/stub_rt.a'
     utils.build_benchmark(new_env)
 
 

@@ -250,16 +250,25 @@ PROJECT_PATCHES = {
                      (r'\ncmake "\$\{cmake_args\[@\]\}"',
                       "\nsed -i 's/set(CMAKE_CXX_FLAGS \"-static "
                       "${CMAKE_CXX_FLAGS}\")//' cmake/ConfigOptions.cmake"
-                      '\ncmake "${cmake_args[@]}"', 'cmake/ConfigOptions.cmake')],
+                      '\ncmake "${cmake_args[@]}"', 'cmake/ConfigOptions.cmake'),
+                     # Its OSS-Fuzz preload asks for C23, which clang 17 calls
+                     # 202000L: WinPR then defines nullptr as a macro, against
+                     # the nullptr_t of clang's stddef.h. C11 is its default.
+                     (r'\ncmake "\$\{cmake_args\[@\]\}"',
+                      "\nsed -i 's/CMAKE_C_STANDARD 23/CMAKE_C_STANDARD 11/' "
+                      'ci/cmake-preloads/config-oss-fuzz.cmake'
+                      '\ncmake "${cmake_args[@]}"', 'CMAKE_C_STANDARD 11/')],
     },
     'llvm': {
         # -fsanitize=vptr needs RTTI, which LLVM builds without.
         'build.sh': [_extra_flags('-fno-sanitize=vptr')],
     },
     'mysql-server': {
-        # Its HEAD wants libcurl, which base-builder-24.04 has.
+        # Its HEAD wants libcurl and libudev, which base-builder-24.04 has.
         'Dockerfile': [(r'(apt-get install -y build-essential libssl-dev)',
-                        r'\1 libcurl4-openssl-dev', 'libcurl4-openssl-dev')],
+                        r'\1 libcurl4-openssl-dev', 'libcurl4-openssl-dev'),
+                       (r'libcurl4-openssl-dev', 'libcurl4-openssl-dev libudev-dev',
+                        'libudev-dev')],
     },
     'mariadb': {
         # -fsanitize=vptr needs the RTTI that parts of mariadb build without.
@@ -333,7 +342,11 @@ PROJECT_PATCHES = {
                       '--static --cflags --libs opencv5 2>/dev/null || '
                       'PKG_CONFIG_PATH=$install_dir/lib/pkgconfig pkg-config '
                       '--static --cflags --libs opencv4) -Wl,--end-group \\\n',
-                      '-Wl,--end-group')],
+                      '-Wl,--end-group'),
+                     # Fuzz targets other than the benchmark's (imread_fuzzer)
+                     # that use APIs OpenCV 5 removed are skipped.
+                     (r'(\n-o \$OUT/\$fuzzer)\n', r'\1 || true\n',
+                      '-o $OUT/$fuzzer || true')],
     },
     'osquery': {
         # It installs a CMake of its own, older than its HEAD asks for.
@@ -448,15 +461,14 @@ PROJECT_PATCHES = {
         # which our compilers do not honour (they define FUZZING_BUILD_MODE_
         # UNSAFE_FOR_PRODUCTION, making FLAC want its fuzzers' allocator
         # hooks): the plain clang builds them, as on OSS-Fuzz's libFuzzer.
+        # Given to that make only: contrib's bootstrap records CC for the
+        # instrumented contribs built after. LDFLAGS goes through the
+        # environment, where contrib's own "LDFLAGS +=" still applies.
         'build.sh': [_pip_install('meson'),
-                     (r'\nexport AFL_NOOPT=1\n',
-                      '\nexport AFL_NOOPT=1\nCC_SAVE="$CC" CXX_SAVE="$CXX" '
-                      'LDFLAGS_SAVE="${LDFLAGS:-}"\n'
-                      'export CC=clang CXX=clang++\nunset LDFLAGS\n',
-                      'CC_SAVE="$CC"'),
-                     (r'\nunset AFL_NOOPT\n',
-                      '\nunset AFL_NOOPT\nexport CC="$CC_SAVE" CXX="$CXX_SAVE" '
-                      'LDFLAGS="$LDFLAGS_SAVE"\n', 'export CC="$CC_SAVE"')],
+                     (r'\nmake V=1 -j\$\(nproc\)(?: CC=clang CXX=clang\+\+ '
+                      r'LDFLAGS=)? \\\n(\s*\.flac)',
+                      r'\nLDFLAGS= make V=1 -j$(nproc) CC=clang CXX=clang++ \\\n\1',
+                      'LDFLAGS= make V=1')],
     },
 }
 

@@ -85,6 +85,17 @@ def _weaken_runtime_symbols(compiler_dir):
               f'{archive}')
 
 
+def _weaken_stub_main(stub):
+    """Makes main weak in |stub|, the LIB_FUZZING_ENGINE archive. Its object
+    also defines the coverage callbacks, so any instrumented program linked
+    with LIB_FUZZING_ENGINE pulls it in: a build tool with a main of its own
+    (osquery's protoc) then has two. libFuzzer's main does not clash, being
+    in an object that only an undefined main pulls in."""
+    if stub and os.path.isfile(stub):
+        subprocess.run([OBJCOPY, '--weaken-symbol=main', stub], check=True)
+        print(f'[bug-benchmark] weakened main in {stub}')
+
+
 def project():
     """The OSS-Fuzz project of this bug_<project>_<hash> benchmark."""
     return os.environ['BENCHMARK'][len('bug_'):].rsplit('_', 1)[0]
@@ -136,5 +147,6 @@ def set_up_build(env):
     env['LIBRARY_PATH'] = ':'.join(
         filter(None, ['/usr/local/lib', env.get('LIBRARY_PATH')]))
     _weaken_runtime_symbols(os.path.dirname(env['CC']))
+    _weaken_stub_main(env.get('FUZZER_LIB'))
     if project() in LIBCXX17_PROJECTS:
         _use_libcxx17(env)
