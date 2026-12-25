@@ -15,7 +15,7 @@ Each row becomes benchmarks/bug_<project>_<hash>/, made by
 oss_fuzz_benchmark_integration.integrate_benchmark and then marked
 `type: bug`. Rows whose benchmark directory already exists are not integrated
 again, so the script can be rerun after a partial failure; their Dockerfile is
-only brought up to date (patch_dockerfile).
+only brought up to date (patch_benchmark).
 
 Usage (from the repo root):
   PYTHONPATH=. python3 benchmarks/integrate_bug_benchmarks.py
@@ -111,32 +111,423 @@ RUN apt-get update && apt-get install -y curl m4 perl make && \\
     make install > /dev/null && cd / && rm -rf /tmp/autoconf-2.71
 """
 FROM_REGEX = re.compile(
-    r'^FROM gcr\.io/oss-fuzz-base/base-builder[^@\s]*@(\S+)[^\n]*\n',
+    r'^FROM gcr\.io/oss-fuzz-base/base-builder([^@\s:]*)[^@\s]*@(\S+)[^\n]*\n',
     re.MULTILINE)
 
 
-def patch_dockerfile(dockerfile_path):
-    """Makes the benchmark's Dockerfile buildable on the pinned base-builder.
-    Returns whether it changed. Safe to run again.
+# base-builder-rust is base-builder plus this; the pinned base-builder has the
+# cargo wrapper but no toolchain behind it.
+RUST_MARKER = '# bug-benchmark rust'
+RUST_STEP = f"""{RUST_MARKER}
+ENV CARGO_HOME=/rust RUSTUP_HOME=/rust/rustup PATH=$PATH:/rust/bin
+RUN install_rust.sh
+"""
+# Projects on base-builder-rust whose Dockerfile lost that name to an earlier
+# run of this script, which rewrote FROM without adding RUST_STEP.
+RUST_PROJECTS = ('git', 'monero', 'mpv')
+
+# Dockerfiles and build scripts written for the ubuntu-24-04 base-builder copy
+# libc++'s __config_site from a path that the pinned image does not have; there
+# the file is already at the destination.
+CONFIG_SITE_REGEX = re.compile(
+    r'^((?:RUN )?cp [^\n]*x86_64-unknown-linux-gnu/c\+\+/v1/__config_site'
+    r'[^\n|]*)$', re.MULTILINE)
+
+
+# After the project's own steps, FuzzBench's benchmark-builder deletes the
+# image's Python 3.8 and puts its own 3.10 in /usr/local, so a tool that the
+# project's Dockerfile installed with pip (meson) is gone by the time build.sh
+# runs: build.sh installs it again first. An earlier version of this script
+# left a step behind that pointed such tools at python3.8; it is removed.
+_OLD_PYTHON_TOOLS_STEP = re.compile(
+    r'\n# bug-benchmark python tools\nRUN for f in /usr/local/bin/\*; do .*?'
+    r'done\n', re.DOTALL)
+PYTHON_TOOLS_MARKER = '# bug-benchmark python tools'
+
+
+def _pip_install(packages):
+    """A build.sh patch that pip installs |packages| for the builder's Python
+    before anything else."""
+    line = f'python3 -m pip install -q {packages}  {PYTHON_TOOLS_MARKER}\n'
+    return (r'\A((?:#[^\n]*\n|[ \t]*\n)*)', lambda m: m.group(1) + line,
+            PYTHON_TOOLS_MARKER)
+
+# libevent built by the project's Dockerfile with the image's clang 15, which
+# makes non-PIE code, for a fuzz target that clang 17 links as PIE.
+_PIC_LIBEVENT = (r'-DEVENT__LIBRARY_TYPE=STATIC ',
+                 '-DEVENT__LIBRARY_TYPE=STATIC '
+                 '-DCMAKE_POSITION_INDEPENDENT_CODE=ON ',
+                 'CMAKE_POSITION_INDEPENDENT_CODE')
+
+
+COTURN_OPENSSL3_STEP = r"""RUN curl -fsSL https://github.com/openssl/openssl/releases/download/openssl-3.0.15/openssl-3.0.15.tar.gz | tar -xz -C /tmp && \\
+    cd /tmp/openssl-3.0.15 && \\
+    ./Configure no-shared no-tests -fPIC --prefix=/usr/local --libdir=lib > /dev/null && \\
+    make -j$(nproc) > /dev/null && make install_sw > /dev/null && \\
+    curl -fsSL https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz | tar -xz -C /tmp && \\
+    cd /tmp/libevent-2.1.12-stable && mkdir build && cd build && \\
+    cmake -DEVENT__LIBRARY_TYPE=STATIC -DCMAKE_POSITION_INDEPENDENT_CODE=ON \\
+        -DEVENT__DISABLE_TESTS=ON -DEVENT__DISABLE_SAMPLES=ON \\
+        -DEVENT__DISABLE_BENCHMARK=ON -DEVENT__DISABLE_MBEDTLS=ON \\
+        -DOPENSSL_ROOT_DIR=/usr/local .. > /dev/null && \\
+    make -j$(nproc) > /dev/null && make install > /dev/null && \\
+    cd / && rm -rf /tmp/openssl-3.0.15 /tmp/libevent-2.1.12-stable
+"""
+
+
+SYSTEMD_KERNEL_HEADERS_STEP = (
+    'RUN curl -fsSLo /tmp/linux-libc-dev.deb http://archive.ubuntu.com/ubuntu/'
+    'pool/main/l/linux/linux-libc-dev_6.8.0-31.31_amd64.deb && \\\n'
+    '    dpkg -x /tmp/linux-libc-dev.deb /opt/linux-uapi && '
+    'rm /tmp/linux-libc-dev.deb\n')
+
+
+AUTOMAKE_STEP = (
+    'RUN curl -fsSL https://ftp.gnu.org/gnu/automake/automake-1.16.5.tar.gz | '
+    'tar -xz -C /tmp && \\\n'
+    '    cd /tmp/automake-1.16.5 && ./configure --prefix=/usr/local > /dev/null '
+    '&& \\\n'
+    '    make install > /dev/null && cd / && rm -rf /tmp/automake-1.16.5\n')
+
+
+def _extra_flags(*flags):
+    """A build.sh patch that adds |flags| to CFLAGS and CXXFLAGS first."""
+    joined = ' '.join(flags)
+    exports = (f'export CFLAGS="$CFLAGS {joined}"\n'
+               f'export CXXFLAGS="$CXXFLAGS {joined}"\n')
+    return (r'\A((?:#[^\n]*\n|[ \t]*\n)*)', lambda m: m.group(1) + exports,
+            exports)
+
+
+# What the pinned image or our fuzzers need changed in a project's HEAD, per
+# project and file: (pattern, replacement, done) regex substitutions, done
+# being text that is there once the substitution is. A pattern that matches
+# nothing in a file without |done| fails the integration, so that an upstream
+# change is noticed.
+PROJECT_PATCHES = {
+    'brpc': {
+        # Its fuzz_thrift needs thrift, and CMake runs the thrift compiler to
+        # learn the version.
+        'Dockerfile': [(r'libsnappy-dev(?: libthrift-dev thrift-compiler|'
+                        r' libthrift-dev)?',
+                        'libsnappy-dev libthrift-dev thrift-compiler '
+                        'libboost-dev', 'libboost-dev')],
+    },
+    'capstone': {
+        # The Python binding the build imports to make its seeds must not
+        # carry the fuzzer's instrumentation, or it cannot be loaded.
+        'build.sh': [(r'export CFLAGS=""(?: CC=clang CXX=clang\+\+ LDFLAGS="")?\n',
+                      'export CFLAGS="" CXXFLAGS="" CC=clang CXX=clang++ '
+                      'LDFLAGS=""\n', 'CXXFLAGS="" CC=clang')],
+    },
+    'coturn': {
+        # Its HEAD needs OpenSSL 3; the image has 1.1. Static OpenSSL 3 and a
+        # libevent built on it go to /usr/local, ahead of the apt copies.
+        'Dockerfile': [(r'(RUN apt-get update && apt-get install -y cmake '
+                        r'libssl-dev libevent-dev\n)',
+                        r'\1' + COTURN_OPENSSL3_STEP, 'openssl-3.0.15')],
+    },
+    'cpython3': {
+        # Its mimalloc clashes with the one in the fuzzer's runtime.
+        'build.sh': [(r'(\./configure "\$\{FLAGS\[@\]:-\}")',
+                      r'\1 --without-mimalloc', '--without-mimalloc')],
+    },
+    'ffmpeg': {
+        # A dependency's configure.ac asks for Automake 1.16.3; the image has
+        # 1.16.1.
+        'Dockerfile': [(r'\Z', '\n' + AUTOMAKE_STEP, 'automake-1.16.5')],
+        'build.sh': [_pip_install('meson==1.11.1 ninja')],
+    },
+    'freerdp': {
+        # Our fuzzers set LDFLAGS, which keeps it from defaulting to CXXFLAGS
+        # and so from linking the sanitizer runtime.
+        'build.sh': [(r': \$\{LDFLAGS:="\$\{CXXFLAGS\}"\}',
+                      'LDFLAGS="${CXXFLAGS} ${LDFLAGS:-}"',
+                      'LDFLAGS="${CXXFLAGS} ${LDFLAGS:-}"'),
+                     # Its OSS-Fuzz mode links C++ with -static, which the
+                     # pinned image's static glibc cannot do with ASan (clang
+                     # 17 asks for _DYNAMIC).
+                     (r'\ncmake "\$\{cmake_args\[@\]\}"',
+                      "\nsed -i 's/set(CMAKE_CXX_FLAGS \"-static "
+                      "${CMAKE_CXX_FLAGS}\")//' cmake/ConfigOptions.cmake"
+                      '\ncmake "${cmake_args[@]}"', 'cmake/ConfigOptions.cmake')],
+    },
+    'llvm': {
+        # -fsanitize=vptr needs RTTI, which LLVM builds without.
+        'build.sh': [_extra_flags('-fno-sanitize=vptr')],
+    },
+    'mysql-server': {
+        # Its HEAD wants libcurl, which base-builder-24.04 has.
+        'Dockerfile': [(r'(apt-get install -y build-essential libssl-dev)',
+                        r'\1 libcurl4-openssl-dev', 'libcurl4-openssl-dev')],
+    },
+    'mariadb': {
+        # -fsanitize=vptr needs the RTTI that parts of mariadb build without.
+        'build.sh': [_extra_flags('-fno-sanitize=vptr')],
+        # json_locate_key() takes the json_engine_t to use first since
+        # December 2026.
+        'fuzz_json.c': [(r'\n  json_locate_key\(fuzz_str, ',
+                         '\n  json_engine_t je;\n  json_locate_key(&je, fuzz_str, ',
+                         'json_locate_key(&je, ')],
+    },
+    'memcached': {
+        'Dockerfile': [_PIC_LIBEVENT],
+        # automake now puts the object beside its source.
+        'build.sh': [(r' memcached-mcmc\.o ',
+                      ' $(ls memcached-mcmc.o vendor/mcmc/memcached-mcmc.o '
+                      '2>/dev/null) ', 'vendor/mcmc/memcached-mcmc.o')],
+    },
+    'mpv': {
+        # The image's Python 3.8 has no ensurepip for a venv.
+        'Dockerfile': [(r'python -m venv \$VIRTUAL_ENV && \\\n(\s*)python -m pip',
+                        r'python3 -m pip install --upgrade pip && \\\n\1'
+                        r'python3 -m pip', 'python3 -m pip install --upgrade')],
+        'build.sh': [_pip_install('meson ninja')],
+    },
+    'llamacpp': {
+        # Fuzz targets other than the benchmark's that no longer compile
+        # against llama.cpp's HEAD (fuzz_inference: llama_new_context_with_
+        # model is gone) are skipped.
+        'build.sh': [(rf'(-o \$OUT/{name} \$LIBS)\n', r'\1 || true\n',
+                      f'-o $OUT/{name} $LIBS || true')
+                     for name in ('fuzz_apply_template', 'fuzz_grammar',
+                                  'fuzz_load_model', 'fuzz_inference',
+                                  'fuzz_structured')],
+        # nlohmann::json converts to llama.cpp's own common_json, which
+        # json_schema_to_grammar takes since August 2026, in more than one way.
+        'fuzzers/fuzz_json_to_grammar.cpp': [
+            (r'json_schema_to_grammar\(json::parse\(data, data \+ size\)\);',
+             'json_schema_to_grammar(common_json::parse('
+             'std::string(reinterpret_cast<const char *>(data), size)));',
+             'common_json::parse(')],
+    },
+    'openvpn': {
+        # fuzz_packet_id.c uses the replay-persist file that openvpn removed
+        # in November 2026, fuzz_list.c a hash_init() with one argument more
+        # than openvpn's: neither is the benchmark's fuzz target.
+        'build.sh': [(r'buffer route packet_id mroute', 'buffer route mroute',
+                      'buffer route mroute'),
+                     (r'route mroute list verify_cert', 'route mroute verify_cert',
+                      'route mroute verify_cert')],
+    },
+    'monero': {
+        # A program its build runs shifts a negative value, which FuzzBench's
+        # unrecoverable UBSan turns into a failed build.
+        'build.sh': [_extra_flags('-fno-sanitize=shift-base'),
+                     # The build runs wallet-cache_fuzz_tests to make its seed,
+                     # with libFuzzer's command line, which our fuzzers do not
+                     # take. That target is not the benchmark's.
+                     (r'if \[ -x "\$OUT/wallet-cache_fuzz_tests" \]',
+                      'if false && [ -x "$OUT/wallet-cache_fuzz_tests" ]',
+                      'if false && [ -x "$OUT/wallet-cache_fuzz_tests" ]')],
+    },
+    'opencv': {
+        # -fsanitize=vptr needs RTTI, which opencv builds without.
+        # Its HEAD is OpenCV 5, whose headers, libraries and their names
+        # differ from the 4.x ones build.sh names: ask pkg-config.
+        'build.sh': [_extra_flags('-fno-sanitize=vptr'),
+                     (r'-I\$install_dir/include/opencv4 -L\$install_dir/lib \\\n'
+                      r'(?:-[^\n]*\\\n)*',
+                      '-Wl,--start-group '
+                      '$(PKG_CONFIG_PATH=$install_dir/lib/pkgconfig pkg-config '
+                      '--static --cflags --libs opencv5 2>/dev/null || '
+                      'PKG_CONFIG_PATH=$install_dir/lib/pkgconfig pkg-config '
+                      '--static --cflags --libs opencv4) -Wl,--end-group \\\n',
+                      '-Wl,--end-group')],
+    },
+    'osquery': {
+        # It installs a CMake of its own, older than its HEAD asks for.
+        'Dockerfile': [(r'ENV cmakeVer 3\.21\.4', 'ENV cmakeVer 3.29.6',
+                        'ENV cmakeVer 3.29.6'),
+                       (r'cmake-\$\{cmakeVer\}-Linux-x86_64',
+                        'cmake-${cmakeVer}-linux-x86_64',
+                        'cmake-${cmakeVer}-linux-x86_64'),
+                       (r'tar xvf cmake-\$\{cmakeVer\}-Linux',
+                        'tar xvf cmake-${cmakeVer}-linux',
+                        'tar xvf cmake-${cmakeVer}-linux'),
+                       (r'rm cmake-\$\{cmakeVer\}-Linux',
+                        'rm cmake-${cmakeVer}-linux',
+                        'rm cmake-${cmakeVer}-linux')],
+    },
+    'arrow': {
+        # Tests and fuzz targets in one build: keep going past a test that the
+        # pinned image cannot compile; a missing fuzz target still fails.
+        'build.sh': [(r'cmake --build \. -j\$\(nproc\)\n',
+                      'cmake --build . -j$(nproc) -- -k 0 || true\n',
+                      '-- -k 0 || true')],
+    },
+    'postgresql': {
+        # Its first configure is meant for the system gcc, which does not
+        # know our fuzzers' LDFLAGS.
+        'build.sh': [(r'CC="" CXX="" CFLAGS="" CXXFLAGS="" su',
+                      'CC="" CXX="" CFLAGS="" CXXFLAGS="" LDFLAGS="" su',
+                      'CXXFLAGS="" LDFLAGS="" su')],
+    },
+    'pybind11': {
+        # CMake looks for FuzzedDataProvider.h next to the first clang on PATH.
+        'build.sh': [(r'-DPYBIND11_BUILD_FUZZERS=ON \\\n',
+                      '-DPYBIND11_BUILD_FUZZERS=ON \\\n'
+                      '  -DPYBIND11_FUZZER_INCLUDE_DIR="$(dirname "$(dirname '
+                      '"$(ls /usr/lib/llvm-17/lib/clang/*/include/fuzzer/'
+                      'FuzzedDataProvider.h /usr/local/lib/clang/*/include/'
+                      'fuzzer/FuzzedDataProvider.h 2>/dev/null | head -n 1)")")" '
+                      '\\\n', 'PYBIND11_FUZZER_INCLUDE_DIR'),
+                     # FuzzBench's Python 3.10 is static: no libpython .so to
+                     # ship, and none needed.
+                     (r'(cp /usr/local/lib/libpython\$\{PYTHON_VERSION\}'
+                      r'\.so\.1\.0 "\$OUT/")\n', r'\1 || true\n',
+                      '.so.1.0 "$OUT/" || true')],
+    },
+    'radare2': {
+        # Its make files are picked by the compiler's name. libr.o merges the
+        # libraries with "$(CC) -r $(CFLAGS)", which with our compilers also
+        # pulls the sanitizer runtime in; the plain clang does not.
+        'build.sh': [(r'\nsys/static\.sh',
+                      '\nfor c in libafl_cc libafl_cxx; do '
+                      '[ -e mk/$c.mk ] || cp mk/clang.mk mk/$c.mk; done'
+                      '\nsys/static.sh', 'for c in libafl_cc libafl_cxx'),
+                     (r'\nsys/static\.sh',
+                      "\nsed -i 's/$(CC) -r -nostdlib $(CFLAGS)/clang -r "
+                      "-nostdlib/' libr/Makefile\nsys/static.sh",
+                      'clang -r -nostdlib')],
+    },
+    'ruby': {
+        # ruby dropped the vendored ryu.h that its fuzz_json.c includes, and
+        # JSON_RAISE, which it uses: fuzz_json, not the benchmark's fuzz
+        # target, is skipped if it does not build.
+        'fuzz_json.c': [(r'#include "\.\./ruby/ext/json/vendor/ryu\.h"\n',
+                         '/* ryu.h: no longer in ruby */\n',
+                         '/* ryu.h: no longer in ruby */')],
+        'build.sh': [(r'(echo "Building fuzz_json\.\.\."\n)((?:[^\n]*\n)*?'
+                      r'[^\n]*-o "\$OUT/fuzz_json"\n)',
+                      r'\1( set -e\n\2) || echo "fuzz_json skipped"\n',
+                      'fuzz_json skipped')],
+    },
+    'sqlite3': {
+        # sqlite.org turns automated tarball downloads away; the GitHub mirror
+        # is also a git checkout, which the benchmark's commit needs.
+        'Dockerfile': [(r'RUN mkdir \$SRC/sqlite3 && \\\n(?:[^\n]*\\\n)*'
+                        r'[^\n]*tar xzf sqlite3\.tar\.gz\n',
+                        'RUN git clone https://github.com/sqlite/sqlite.git '
+                        '$SRC/sqlite3\n', 'github.com/sqlite/sqlite.git')],
+    },
+    'systemd': {
+        # meson needs ninja, which base-builder-24.04 has; systemd calls
+        # syscalls by numbers that only newer kernel headers than the
+        # pinned image's (5.4) define, so it gets those of Ubuntu 24.04, kept
+        # apart in /opt/linux-uapi, where the fuzzers' apt-get upgrade does
+        # not overwrite them, and searched first.
+        'Dockerfile': [(r'(RUN git clone [^\n]*systemd/systemd)',
+                        'RUN apt-get update && apt-get install -y ninja-build\n'
+                        r'\1', 'ninja-build'),
+                       (r'(RUN git clone [^\n]*systemd/systemd)',
+                        SYSTEMD_KERNEL_HEADERS_STEP + r'\1',
+                        'linux-libc-dev_6.8.0')],
+        # Only asm/: systemd ships its own linux/ headers. glibc 2.31 lacks
+        # the si_code values of arm64's memory tagging, which it names.
+        'build.sh': [_extra_flags(
+            '-isystem /opt/linux-uapi/usr/include/x86_64-linux-gnu',
+            '-DSEGV_MTEAERR=8', '-DSEGV_MTESERR=9')],
+    },
+    'thrift-cpp': {
+        # Boost.Python finds no pyconfig.h for the image's Python, and neither
+        # it nor Boost.MPI is used.
+        'Dockerfile': [(r'--with-toolset=clang',
+                        '--with-toolset=clang --without-libraries=python,mpi',
+                        '--without-libraries=python,mpi')],
+    },
+    'tmux': {
+        'Dockerfile': [_PIC_LIBEVENT],
+    },
+    'vlc': {
+        # The image's pip 19 cannot build pillow.
+        'Dockerfile': [(r'RUN pip3 install meson pillow',
+                        'RUN pip3 install --upgrade pip && '
+                        'pip3 install meson pillow', 'pip3 install --upgrade')],
+        # Its contribs built with AFL_NOOPT are meant to be uninstrumented,
+        # which our compilers do not honour (they define FUZZING_BUILD_MODE_
+        # UNSAFE_FOR_PRODUCTION, making FLAC want its fuzzers' allocator
+        # hooks): the plain clang builds them, as on OSS-Fuzz's libFuzzer.
+        'build.sh': [_pip_install('meson'),
+                     (r'\nexport AFL_NOOPT=1\n',
+                      '\nexport AFL_NOOPT=1\nCC_SAVE="$CC" CXX_SAVE="$CXX" '
+                      'LDFLAGS_SAVE="${LDFLAGS:-}"\n'
+                      'export CC=clang CXX=clang++\nunset LDFLAGS\n',
+                      'CC_SAVE="$CC"'),
+                     (r'\nunset AFL_NOOPT\n',
+                      '\nunset AFL_NOOPT\nexport CC="$CC_SAVE" CXX="$CXX_SAVE" '
+                      'LDFLAGS="$LDFLAGS_SAVE"\n', 'export CC="$CC_SAVE"')],
+    },
+}
+
+
+def _apply_patches(text, patches, path):
+    """Applies |patches| to |text|, the contents of |path|."""
+    for pattern, replacement, done in patches:
+        if done in text:
+            continue
+        text, count = re.subn(pattern, replacement, text, count=1)
+        if not count:
+            raise ValueError(f'{path}: {pattern!r} matches nothing.')
+    return text
+
+def _rewrite(path, transform):
+    """Rewrites the file at |path| with |transform|. Returns whether it
+    changed."""
+    with open(path, encoding='utf-8') as handle:
+        original = handle.read()
+    updated = transform(original)
+    if updated == original:
+        return False
+    with open(path, 'w', encoding='utf-8') as handle:
+        handle.write(updated)
+    return True
+
+
+def patch_benchmark(benchmark_dir, project):
+    """Makes the benchmark buildable on the pinned base-builder. Returns
+    whether anything changed. Safe to run again.
 
     The digest that integrate_benchmark pins is a base-builder image, but it
     keeps the project's image name, so base-builder-python@<digest> and the
     like cannot be pulled: the FROM line is made to name base-builder itself.
-    Then TOOLCHAIN_STEP is added right after it."""
-    with open(dockerfile_path, encoding='utf-8') as handle:
-        original = handle.read()
-    match = FROM_REGEX.search(original)
-    if not match:
-        raise ValueError(f'{dockerfile_path}: no pinned base-builder FROM.')
-    from_line = f'FROM gcr.io/oss-fuzz-base/base-builder@{match.group(1)}\n'
-    step = '' if TOOLCHAIN_MARKER in original else TOOLCHAIN_STEP
-    dockerfile = (original[:match.start()] + from_line + step +
-                  original[match.end():])
-    if dockerfile == original:
-        return False
-    with open(dockerfile_path, 'w', encoding='utf-8') as handle:
-        handle.write(dockerfile)
-    return True
+    TOOLCHAIN_STEP is added right after it, and RUST_STEP for a project that
+    was on base-builder-rust."""
+
+    def patch_dockerfile(original):
+        match = FROM_REGEX.search(original)
+        if not match:
+            raise ValueError(f'{benchmark_dir}: no pinned base-builder FROM.')
+        from_line = f'FROM gcr.io/oss-fuzz-base/base-builder@{match.group(2)}\n'
+        steps = '' if TOOLCHAIN_MARKER in original else TOOLCHAIN_STEP
+        needs_rust = match.group(1) == '-rust' or project in RUST_PROJECTS
+        if needs_rust and RUST_MARKER not in original:
+            steps += RUST_STEP
+        dockerfile = (original[:match.start()] + from_line + steps +
+                      original[match.end():])
+        dockerfile = _OLD_PYTHON_TOOLS_STEP.sub('\n', dockerfile)
+        return CONFIG_SITE_REGEX.sub(r'\1 || true', dockerfile)
+
+    patches = PROJECT_PATCHES.get(project, {})
+    dockerfile_path = os.path.join(benchmark_dir, 'Dockerfile')
+    changed = _rewrite(
+        dockerfile_path, lambda text: _apply_patches(
+            patch_dockerfile(text), patches.get('Dockerfile', []),
+            dockerfile_path))
+    build_script = os.path.join(benchmark_dir, 'build.sh')
+    if os.path.exists(build_script):
+        changed |= _rewrite(
+            build_script, lambda text: _apply_patches(
+                CONFIG_SITE_REGEX.sub(r'\1 || true', text),
+                patches.get('build.sh', []), build_script))
+    for name, file_patches in patches.items():
+        if name in ('Dockerfile', 'build.sh'):
+            continue
+        path = os.path.join(benchmark_dir, name)
+        changed |= _rewrite(
+            path, lambda text, p=path, fp=file_patches: _apply_patches(
+                text, fp, p))
+    return changed
 
 
 def integrate(target, name):
@@ -146,7 +537,7 @@ def integrate(target, name):
     integration.integrate_benchmark(target['project'], target['fuzz_target'],
                                     name, target['commit'], commit_date)
     benchmark_dir = os.path.join(benchmark_utils.BENCHMARKS_DIR, name)
-    patch_dockerfile(os.path.join(benchmark_dir, 'Dockerfile'))
+    patch_benchmark(benchmark_dir, target['project'])
     yaml_path = os.path.join(benchmark_dir, 'benchmark.yaml')
     config = yaml_utils.read(yaml_path)
     config['type'] = benchmark_utils.BenchmarkType.BUG.value
@@ -206,7 +597,7 @@ def main():
             benchmark_dir = os.path.join(benchmark_utils.BENCHMARKS_DIR, name)
             if os.path.exists(benchmark_dir):
                 # Integrated by an earlier version of this script, perhaps.
-                if patch_dockerfile(os.path.join(benchmark_dir, 'Dockerfile')):
+                if patch_benchmark(benchmark_dir, target['project']):
                     patched.append(name)
                 skipped.append(name)
                 continue

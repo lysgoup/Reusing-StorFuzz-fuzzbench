@@ -27,6 +27,7 @@ import subprocess
 import threading
 from pathlib import Path
 
+from fuzzers import libafl_bug_benchmarks
 from fuzzers import utils
 from fuzzers.libafl_stats import fuzzer as libafl_stats_fuzzer
 
@@ -42,26 +43,6 @@ def get_stats(output_corpus, fuzzer_log):
     """Gets fuzzer stats for LibAFL."""
     return libafl_stats_fuzzer.get_stats(output_corpus, fuzzer_log)
 
-# OSS-Fuzz's base-builder demotes these to warnings for every project; a HEAD
-# harness that relies on that (openvpn, wazuh) does not compile with clang 17
-# otherwise. Only what clang 17 knows: an unknown -W option is itself an error
-# under -Werror.
-BUG_BENCHMARK_CFLAGS = [
-    '-Wno-error=implicit-function-declaration',
-    '-Wno-error=implicit-int',
-    '-Wno-error=int-conversion',
-    '-Wno-error=incompatible-function-pointer-types',
-    '-Wno-error=enum-constexpr-conversion',
-    '-Wno-error=deprecated-declarations',
-]
-
-
-def is_bug_hunting_benchmark():
-    """Whether this is a bug_<project>_<hash> benchmark, an OSS-Fuzz project
-    at its HEAD commit (benchmarks/integrate_bug_benchmarks.py)."""
-    return os.environ.get('BENCHMARK', '').startswith('bug_')
-
-
 def build():
     """Build benchmark."""
     new_env = os.environ.copy()
@@ -71,16 +52,12 @@ def build():
     new_env['ASAN_OPTIONS'] = 'abort_on_error=0:allocator_may_return_null=1'
     new_env['UBSAN_OPTIONS'] = 'abort_on_error=0'
 
-    cflags = ['--libafl']
-    cxxflags = ['--libafl', '--std=c++14']
-    if is_bug_hunting_benchmark():
-        # No -std: these projects pick their own, mostly C++17 or later, and
-        # some hand CXXFLAGS to the C compiler, which rejects it.
-        cflags = ['--libafl'] + BUG_BENCHMARK_CFLAGS
-        cxxflags = cflags
-    utils.append_flags('CFLAGS', cflags, new_env)
-    utils.append_flags('CXXFLAGS', cxxflags, new_env)
-    utils.append_flags('LDFLAGS', ['--libafl'], new_env)
+    if libafl_bug_benchmarks.is_bug_hunting_benchmark():
+        libafl_bug_benchmarks.set_up_build(new_env)
+    else:
+        utils.append_flags('CFLAGS', ['--libafl'], new_env)
+        utils.append_flags('CXXFLAGS', ['--libafl', '--std=c++14'], new_env)
+        utils.append_flags('LDFLAGS', ['--libafl'], new_env)
 
     new_env['FUZZER_LIB'] = f'{LIBAFL_DIR}/stub_rt.a'
     utils.build_benchmark(new_env)
