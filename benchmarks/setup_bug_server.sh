@@ -4,13 +4,13 @@
 # download the public ClusterFuzz corpora as seeds.
 #
 # Usage (from the repo root, after `git pull`):
-#   bash benchmarks/setup_bug_server.sh [SEED_DIR]
+#   bash benchmarks/setup_bug_server.sh [SEED_DIR]   (default: ./_data)
 # Env: JOBS (benchmarks built at once, default 24), TIMEOUT (hours, default 6),
 #      FUZZERS (default libafl_reusing,storfuzz), SKIP_BUILD=1, SKIP_SEEDS=1.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-SEED_DIR="$(realpath -m "${1:-$PWD/bug-seeds}")"
+SEED_DIR="$(realpath -m "${1:-$PWD/_data}")"
 JOBS="${JOBS:-24}"
 TIMEOUT="${TIMEOUT:-6}"
 FUZZERS="${FUZZERS:-libafl_reusing,storfuzz}"
