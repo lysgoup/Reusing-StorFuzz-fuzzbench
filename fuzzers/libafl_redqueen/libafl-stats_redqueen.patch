@@ -1,5 +1,5 @@
 diff --git a/fuzzers/fuzzbench/Cargo.toml b/fuzzers/fuzzbench/Cargo.toml
-index 6a10d0d..c3d2fa8 100644
+index 6a10d0d1..c3d2fa82 100644
 --- a/fuzzers/fuzzbench/Cargo.toml
 +++ b/fuzzers/fuzzbench/Cargo.toml
 @@ -27,7 +27,7 @@ which = "6.0"
@@ -12,7 +12,7 @@ index 6a10d0d..c3d2fa8 100644
  libafl_cc = { path = "../../libafl_cc/" }
  clap = { version = "4.0", features = ["default"] }
 diff --git a/fuzzers/fuzzbench/src/bin/libafl_cc.rs b/fuzzers/fuzzbench/src/bin/libafl_cc.rs
-index 543ea43..92a11d5 100644
+index 543ea434..92a11d5c 100644
 --- a/fuzzers/fuzzbench/src/bin/libafl_cc.rs
 +++ b/fuzzers/fuzzbench/src/bin/libafl_cc.rs
 @@ -34,6 +34,14 @@ pub fn main() {
@@ -31,12 +31,33 @@ index 543ea43..92a11d5 100644
              .expect("Failed to run the wrapped compiler")
          {
 diff --git a/fuzzers/fuzzbench/src/lib.rs b/fuzzers/fuzzbench/src/lib.rs
-index 895dc32..0e122e3 100644
+index 895dc32d..6c104ba7 100644
 --- a/fuzzers/fuzzbench/src/lib.rs
 +++ b/fuzzers/fuzzbench/src/lib.rs
-@@ -24,26 +24,36 @@ use libafl::{
-     fuzzer::{Fuzzer, StdFuzzer},
-     inputs::{BytesInput, HasTargetBytes},
+@@ -3,7 +3,8 @@ use mimalloc::MiMalloc;
+ #[global_allocator]
+ static GLOBAL: MiMalloc = MiMalloc;
+ 
+-use core::{cell::RefCell, time::Duration};
++use core::{cell::RefCell, marker::PhantomData, time::Duration};
++use std::{borrow::Cow, time::Instant};
+ #[cfg(unix)]
+ use std::os::unix::io::{AsRawFd, FromRawFd};
+ use std::{
+@@ -16,37 +17,155 @@ use std::{
+ 
+ use clap::{Arg, Command};
+ use libafl::{
+-    corpus::{Corpus, InMemoryOnDiskCorpus, OnDiskCorpus},
++    corpus::{Corpus, HasCurrentCorpusId, InMemoryOnDiskCorpus, OnDiskCorpus},
+     events::SimpleRestartingEventManager,
+     executors::{inprocess::InProcessExecutor, ExitKind},
+     feedback_or,
+     feedbacks::{CrashFeedback, MaxMapFeedback, TimeFeedback},
+-    fuzzer::{Fuzzer, StdFuzzer},
+-    inputs::{BytesInput, HasTargetBytes},
++    fuzzer::{Evaluator, Fuzzer, StdFuzzer},
++    inputs::{BytesInput, HasMutatorBytes, HasTargetBytes, UsesInput},
      monitors::{SimpleMonitor, OnDiskTOMLMonitor},
 -    mutators::{scheduled::havoc_mutations, tokens_mutations, StdMOptMutator, Tokens},
 +    mutators::{
@@ -49,12 +70,18 @@ index 895dc32..0e122e3 100644
      },
 -    stages::{calibrate::CalibrationStage, power::StdPowerMutationalStage},
 -    state::{HasCorpus, StdState},
+-    Error, HasMetadata,
 +    stages::{
-+        calibrate::CalibrationStage, mutational::MultiMutationalStage,
-+        power::StdPowerMutationalStage, ColorizationStage, IfStage,
++        calibrate::CalibrationStage,
++        mutational::{MutatedTransform, MutatedTransformPost},
++        power::StdPowerMutationalStage, ColorizationStage, IfStage, RetryCountRestartHelper,
++        Stage,
 +    },
-+    state::{HasCorpus, HasCurrentTestcase, StdState},
-     Error, HasMetadata,
++    state::{
++        HasCorpus, HasCurrentTestcase, HasMaxSize, HasRand, StdState,
++        UsesState,
++    },
++    Error, HasMetadata, HasNamedMetadata,
  };
  use libafl_bolts::{
      current_time,
@@ -63,8 +90,9 @@ index 895dc32..0e122e3 100644
      rands::StdRand,
      shmem::{ShMemProvider, StdShMemProvider},
 -    tuples::{tuple_list, Merge},
+-    AsSlice,
 +    tuples::{tuple_list, Handled, Merge},
-     AsSlice,
++    AsSlice, Named,
  };
  #[cfg(any(target_os = "linux", target_vendor = "apple"))]
  use libafl_targets::autotokens;
@@ -76,7 +104,113 @@ index 895dc32..0e122e3 100644
  #[cfg(unix)]
  use nix::unistd::dup;
  
-@@ -253,6 +263,21 @@ fn fuzz(
++/// RedQueen run the way AFL++ runs it: each candidate executed as soon as
++/// `AFLppRedQueen` makes it, all of them, with no cap.
++///
++/// libafl's `MultiMutationalStage` instead asks for every candidate at once
++/// and runs them afterwards; on libxml2/libxslt one testcase's candidates took
++/// 80-120 GB and the OOM killer ended the trials. Same candidates, same order,
++/// same tokens gathered -- only memory differs (a few inputs instead of all).
++/// One line per testcase goes to `log` (redqueen.log beside stats.toml):
++/// corpus id, input length, candidates run, and milliseconds taken.
++struct StreamingRedQueenStage<E, EM, Z> {
++    name: Cow<'static, str>,
++    mutator: AFLppRedQueen,
++    log: PathBuf,
++    phantom: PhantomData<(E, EM, Z)>,
++}
++
++impl<E, EM, Z> StreamingRedQueenStage<E, EM, Z> {
++    fn new(mutator: AFLppRedQueen, log: PathBuf) -> Self {
++        Self {
++            name: Cow::Borrowed("streaming_redqueen"),
++            mutator,
++            log,
++            phantom: PhantomData,
++        }
++    }
++}
++
++impl<E, EM, Z> UsesState for StreamingRedQueenStage<E, EM, Z>
++where
++    Z: UsesState,
++{
++    type State = Z::State;
++}
++
++impl<E, EM, Z> Named for StreamingRedQueenStage<E, EM, Z> {
++    fn name(&self) -> &Cow<'static, str> {
++        &self.name
++    }
++}
++
++impl<E, EM, Z> Stage<E, EM, Z> for StreamingRedQueenStage<E, EM, Z>
++where
++    E: UsesState<State = Self::State>,
++    EM: UsesState<State = Self::State>,
++    Z: Evaluator<E, EM>,
++    Self::State: UsesInput<Input = BytesInput>
++        + HasCorpus
++        + HasCurrentCorpusId
++        + HasMetadata
++        + HasNamedMetadata
++        + HasRand
++        + HasMaxSize,
++{
++    fn should_restart(&mut self, state: &mut Self::State) -> Result<bool, Error> {
++        // As MultiMutationalStage: don't get stuck crashing on one testcase.
++        RetryCountRestartHelper::should_restart(state, &self.name, 3)
++    }
++
++    fn clear_progress(&mut self, state: &mut Self::State) -> Result<(), Error> {
++        RetryCountRestartHelper::clear_progress(state, &self.name)
++    }
++
++    fn perform(
++        &mut self,
++        fuzzer: &mut Z,
++        executor: &mut E,
++        state: &mut Self::State,
++        manager: &mut EM,
++    ) -> Result<(), Error> {
++        let mut testcase = state.current_testcase_mut()?;
++        let Ok(input) = BytesInput::try_transform_from(&mut testcase, state) else {
++            return Ok(());
++        };
++        drop(testcase);
++        let corpus_id = state.current_corpus_id()?;
++
++        let start = Instant::now();
++        let run = self.mutator.multi_mutate_with(
++            state,
++            &input,
++            None,
++            |state: &mut Self::State, candidate: Vec<u8>| {
++                let (untransformed, post) =
++                    BytesInput::from(candidate).try_transform_into(state)?;
++                let (_, new_id) = fuzzer.evaluate_input(state, executor, manager, untransformed)?;
++                // AFLppRedQueen's multi_post_exec is the trait's no-op.
++                post.post_exec(state, new_id)
++            },
++        )?;
++        if let Ok(mut f) = OpenOptions::new().append(true).create(true).open(&self.log) {
++            let id = corpus_id.map_or_else(|| "-".to_string(), |c| c.0.to_string());
++            let _ = writeln!(
++                f,
++                "{} id={id} len={} candidates={run} ms={}",
++                current_time().as_secs(),
++                input.bytes().len(),
++                start.elapsed().as_millis()
++            );
++        }
++        Ok(())
++    }
++}
++
+ /// The fuzzer main (as `no_mangle` C function)
+ #[no_mangle]
+ pub extern "C" fn libafl_main() {
+@@ -253,6 +372,21 @@ fn fuzz(
  
      let calibration = CalibrationStage::new(&map_feedback);
  
@@ -98,18 +232,22 @@ index 895dc32..0e122e3 100644
      // Feedback to rate the interestingness of an input
      // This one is composed by two Feedbacks in OR
      let mut feedback = feedback_or!(
-@@ -303,6 +328,10 @@ fn fuzz(
+@@ -303,6 +437,14 @@ fn fuzz(
  
      let power = StdPowerMutationalStage::new(mutator);
  
 +    // RedQueen with transforms and arithmetic, as in LibAFL's
-+    // fuzzbench_forkserver_cmplog.
-+    let rq = MultiMutationalStage::new(AFLppRedQueen::with_cmplog_options(true, true));
++    // fuzzbench_forkserver_cmplog; candidates run as they are made (see
++    // StreamingRedQueenStage).
++    let rq = StreamingRedQueenStage::new(
++        AFLppRedQueen::with_cmplog_options(true, true),
++        stats_file.with_file_name("redqueen.log"),
++    );
 +
      // A minimization+queue policy to get testcasess from the corpus
      let scheduler = IndexesLenTimeMinimizerScheduler::new(
          &edges_observer,
-@@ -320,6 +349,8 @@ fn fuzz(
+@@ -320,6 +462,8 @@ fn fuzz(
          ExitKind::Ok
      };
  
@@ -118,7 +256,7 @@ index 895dc32..0e122e3 100644
      // Create the executor for an in-process function with one observer for edge coverage and one for the execution time
      let mut executor = InProcessExecutor::with_timeout(
          &mut harness,
-@@ -330,10 +361,39 @@ fn fuzz(
+@@ -330,10 +474,39 @@ fn fuzz(
          timeout,
      )?;
  
@@ -161,3 +299,155 @@ index 895dc32..0e122e3 100644
  
      // Read tokens
      if state.metadata_map().get::<Tokens>().is_none() {
+diff --git a/libafl/src/mutators/token_mutations.rs b/libafl/src/mutators/token_mutations.rs
+index 186d1f59..8c67fa30 100644
+--- a/libafl/src/mutators/token_mutations.rs
++++ b/libafl/src/mutators/token_mutations.rs
+@@ -1090,32 +1090,64 @@ where
+     S: UsesInput + HasMetadata + HasRand + HasMaxSize + HasCorpus + HasCurrentCorpusId,
+     I: HasMutatorBytes + From<Vec<u8>>,
+ {
+-    #[allow(clippy::needless_range_loop)]
+-    #[allow(clippy::too_many_lines)]
+     fn multi_mutate(
+         &mut self,
+         state: &mut S,
+         input: &I,
+         max_count: Option<usize>,
+     ) -> Result<Vec<I>, Error> {
++        let mut out = Vec::new();
++        self.multi_mutate_with(state, input, max_count, |_state: &mut S, candidate: Vec<u8>| {
++            out.push(candidate);
++            Ok(())
++        })?;
++        if let Some(max_count) = max_count {
++            out.truncate(max_count);
++        }
++        Ok(out.into_iter().map(I::from).collect())
++    }
++}
++
++impl AFLppRedQueen {
++    /// `multi_mutate`, but handing each candidate to `emit` as soon as it is
++    /// made instead of collecting them all first; returns how many it emitted.
++    /// `emit` gets the state back, so a stage can run each candidate right
++    /// away (as AFL++'s its_fuzz does): memory stays at a few inputs however
++    /// many candidates a testcase yields. Same candidates, same order, and the
++    /// same tokens gathered as `multi_mutate`, which is built on it.
++    #[allow(clippy::needless_range_loop)]
++    #[allow(clippy::too_many_lines)]
++    pub fn multi_mutate_with<I, S, F>(
++        &mut self,
++        state: &mut S,
++        input: &I,
++        max_count: Option<usize>,
++        mut emit: F,
++    ) -> Result<usize, Error>
++    where
++        S: UsesInput + HasMetadata + HasRand + HasMaxSize + HasCorpus + HasCurrentCorpusId,
++        I: HasMutatorBytes,
++        F: FnMut(&mut S, Vec<u8>) -> Result<(), Error>,
++    {
+         // TODO
+         // handle 128-bits logs
+         let size = input.bytes().len();
+         if size == 0 {
+-            return Ok(vec![]);
++            return Ok(0);
+         }
+ 
++        // Owned copies, so `state` is free to hand to `emit` while they are read.
+         let (cmp_len, cmp_meta, taint_meta) = {
+             let (Some(cmp_meta), Some(taint_meta)) = (
+-                state.metadata_map().get::<AFLppCmpValuesMetadata>(),
+-                state.metadata_map().get::<TaintMetadata>(),
++                state.metadata_map().get::<AFLppCmpValuesMetadata>().cloned(),
++                state.metadata_map().get::<TaintMetadata>().cloned(),
+             ) else {
+-                return Ok(vec![]);
++                return Ok(0);
+             };
+ 
+             let cmp_len = cmp_meta.headers().len();
+             if cmp_len == 0 {
+-                return Ok(vec![]);
++                return Ok(0);
+             }
+             (cmp_len, cmp_meta, taint_meta)
+         };
+@@ -1130,7 +1162,9 @@ where
+         let orig_bytes = input.bytes();
+ 
+         let taint = taint_meta.ranges();
+-        let mut ret = max_count.map_or_else(Vec::new, Vec::with_capacity);
++        // Candidates of the current buffer position, emitted before the next.
++        let mut ret: Vec<Vec<u8>> = Vec::new();
++        let mut emitted: usize = 0;
+         let mut gathered_tokens = Tokens::new();
+         // println!("orig: {:#?} new: {:#?}", orig_cmpvals, new_cmpvals);
+ 
+@@ -1169,8 +1203,12 @@ where
+                 }
+ 
+                 for cmp_buf_idx in 0..input_len {
++                    for candidate in ret.drain(..) {
++                        emitted += 1;
++                        emit(state, candidate)?;
++                    }
+                     if let Some(max_count) = max_count {
+-                        if ret.len() >= max_count {
++                        if emitted >= max_count {
+                             // TODO: does this bias towards earlier mutations?
+                             break;
+                         }
+@@ -1657,6 +1695,11 @@ where
+             }
+         }
+ 
++        for candidate in ret.drain(..) {
++            emitted += 1;
++            emit(state, candidate)?;
++        }
++
+         match state.metadata_mut::<Tokens>() {
+             Ok(existing) => {
+                 existing.add_tokens(&gathered_tokens);
+@@ -1667,11 +1710,7 @@ where
+             }
+         }
+ 
+-        if let Some(max_count) = max_count {
+-            Ok(ret.into_iter().take(max_count).map(I::from).collect())
+-        } else {
+-            Ok(ret.into_iter().map(I::from).collect())
+-        }
++        Ok(emitted)
+     }
+ }
+ 
+diff --git a/libafl/src/observers/cmp.rs b/libafl/src/observers/cmp.rs
+index 3c89616a..d340bc98 100644
+--- a/libafl/src/observers/cmp.rs
++++ b/libafl/src/observers/cmp.rs
+@@ -451,7 +451,7 @@ struct cmp_map {
+ */
+ 
+ /// A state metadata holding a list of values logged from comparisons. AFL++ RQ version.
+-#[derive(Debug, Default, Serialize, Deserialize)]
++#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+ #[cfg_attr(
+     any(not(feature = "serdeany_autoreg"), miri),
+     allow(clippy::unsafe_derive_deserialize)
+diff --git a/libafl/src/stages/colorization.rs b/libafl/src/stages/colorization.rs
+index 2beef960..98e734b9 100644
+--- a/libafl/src/stages/colorization.rs
++++ b/libafl/src/stages/colorization.rs
+@@ -121,7 +121,7 @@ where
+ }
+ 
+ /// Store the taint and the input
+-#[derive(Debug, Serialize, Deserialize)]
++#[derive(Debug, Clone, Serialize, Deserialize)]
+ #[cfg_attr(
+     any(not(feature = "serdeany_autoreg"), miri),
+     allow(clippy::unsafe_derive_deserialize)
