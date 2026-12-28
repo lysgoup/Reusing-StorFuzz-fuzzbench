@@ -54,3 +54,8 @@ saturated_seed
 
 # dub finding
 benchmarks/bug_*
+# Bug-benchmark seeds and build logs
+/_data/
+/bug-build-logs/
+/bug-benchmarks-45.txt
+/experiment-configs/

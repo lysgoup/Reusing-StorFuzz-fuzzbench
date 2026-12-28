@@ -199,6 +199,36 @@ def _extra_flags(*flags):
             exports)
 
 
+# The protoc that osquery builds and runs is instrumented too: with CONFIGURE
+# set, StorFuzz's stub main calls protoc's own instead of the fuzzer's.
+_OSQUERY_EXPORTS = 'export CONFIGURE=1\n'
+
+# StorFuzz's pass writes notes to stderr on every compile, which postgres's
+# configure probe for undeclared builtins takes as a failure ("cannot detect
+# from compiler exit status or warnings"), as would every check that treats a
+# warning as an error. Its configure gets the compiler minus those notes; real
+# warnings and the exit status pass through.
+_QUIET_CC = r"""cat > /tmp/cc-quiet <<EOF  # bug-benchmark
+#!/bin/bash
+{ $CC "\$@" 2>&1 1>&3 3>&- | grep -vE '^(Dropping linkage of |Cannot weaken |FUNCTION: |Ignoring function |StorFuzz on |DEBUG: )' >&2; exit \${PIPESTATUS[0]}; } 3>&1
+EOF
+chmod +x /tmp/cc-quiet
+CC=/tmp/cc-quiet ../configure
+"""
+
+
+# vlc: the cmake toolchain and meson cross file, made again with $CC.
+_VLC_REGEN = """# bug-benchmark: regenerate the toolchain files with $CC, keeping their times
+for f in toolchain.cmake crossfile.meson; do
+    if [ -e "$f" ]; then touch -r "$f" "$f.time"; rm -f "$f"; fi
+done
+make toolchain.cmake crossfile.meson
+for f in toolchain.cmake crossfile.meson; do
+    if [ -e "$f.time" ]; then touch -r "$f.time" "$f"; rm -f "$f.time"; fi
+done
+"""
+
+
 # What the pinned image or our fuzzers need changed in a project's HEAD, per
 # project and file: (pattern, replacement, done) regex substitutions, done
 # being text that is there once the substitution is. A pattern that matches
@@ -250,7 +280,9 @@ PROJECT_PATCHES = {
                      (r'\ncmake "\$\{cmake_args\[@\]\}"',
                       "\nsed -i 's/set(CMAKE_CXX_FLAGS \"-static "
                       "${CMAKE_CXX_FLAGS}\")//' cmake/ConfigOptions.cmake"
-                      '\ncmake "${cmake_args[@]}"', 'cmake/ConfigOptions.cmake'),
+                      '\ncmake "${cmake_args[@]}"',
+                      # Not the file name alone, which build.sh already has.
+                      "${CMAKE_CXX_FLAGS}\")//' cmake/ConfigOptions.cmake"),
                      # Its OSS-Fuzz preload asks for C23, which clang 17 calls
                      # 202000L: WinPR then defines nullptr as a macro, against
                      # the nullptr_t of clang's stddef.h. C11 is its default.
@@ -361,6 +393,16 @@ PROJECT_PATCHES = {
                        (r'rm cmake-\$\{cmakeVer\}-Linux',
                         'rm cmake-${cmakeVer}-linux',
                         'rm cmake-${cmakeVer}-linux')],
+        'build.sh': [
+            (r'\A((?:#[^\n]*\n|[ \t]*\n)*)',
+             lambda m: m.group(1) + _OSQUERY_EXPORTS, _OSQUERY_EXPORTS),
+            # Its static libraries are linked in an order that only lld, which
+            # OSS-Fuzz's clang uses, resolves (sleuthkit's img before util).
+            # The linker flags are set here, not in LDFLAGS, which only the
+            # first cmake reads.
+            (r'"-DCMAKE_EXE_LINKER_FLAGS=\$\{LIB_FUZZING_ENGINE\} ',
+             '"-DCMAKE_EXE_LINKER_FLAGS=${LIB_FUZZING_ENGINE} -fuse-ld=lld ',
+             '${LIB_FUZZING_ENGINE} -fuse-ld=lld')],
     },
     'arrow': {
         # Tests and fuzz targets in one build: keep going past a test that the
@@ -374,7 +416,9 @@ PROJECT_PATCHES = {
         # know our fuzzers' LDFLAGS.
         'build.sh': [(r'CC="" CXX="" CFLAGS="" CXXFLAGS="" su',
                       'CC="" CXX="" CFLAGS="" CXXFLAGS="" LDFLAGS="" su',
-                      'CXXFLAGS="" LDFLAGS="" su')],
+                      'CXXFLAGS="" LDFLAGS="" su'),
+                     (r'\n\.\./configure\n',
+                      lambda m: '\n' + _QUIET_CC, 'CC=/tmp/cc-quiet')],
     },
     'pybind11': {
         # CMake looks for FuzzedDataProvider.h next to the first clang on PATH.
@@ -468,7 +512,18 @@ PROJECT_PATCHES = {
                      (r'\nmake V=1 -j\$\(nproc\)(?: CC=clang CXX=clang\+\+ '
                       r'LDFLAGS=)? \\\n(\s*\.flac)',
                       r'\nLDFLAGS= make V=1 -j$(nproc) CC=clang CXX=clang++ \\\n\1',
-                      'LDFLAGS= make V=1')],
+                      'LDFLAGS= make V=1'),
+                     # That make also writes the cmake toolchain and meson
+                     # cross file with the plain clang; the instrumented
+                     # contribs would reuse them (cmake: "clang: unsupported
+                     # option '--libafl'"; meson: silently uninstrumented).
+                     # They are made again with $CC, keeping their times:
+                     # the stamps of the contribs built above depend on the
+                     # cross file and would be out of date, rebuilding them
+                     # instrumented (fribidi's codegen tools then fail).
+                     (r'(# Build various contribs with instrumentation\n'
+                      r'cd contrib/contrib-build\n)',
+                      lambda m: m.group(1) + _VLC_REGEN, _VLC_REGEN)],
     },
 }
 

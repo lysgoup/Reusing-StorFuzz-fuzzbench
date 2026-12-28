@@ -137,7 +137,7 @@ def build(): # pylint: disable=too-many-branches,too-many-statements
     new_env['FUZZER_LIB'] = '/StorFuzz/stub_rt.a'
 
     if libafl_bug_benchmarks.is_bug_hunting_benchmark():
-        libafl_bug_benchmarks.set_up_build(new_env)
+        libafl_bug_benchmarks.set_up_build(new_env, weaken_stub_main=False)
     else:
         utils.append_flags('CFLAGS', ['--libafl'], new_env)
         utils.append_flags('CXXFLAGS', ['--libafl', '--std=c++14'], new_env)

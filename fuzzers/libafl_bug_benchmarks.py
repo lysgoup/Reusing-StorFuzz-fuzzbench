@@ -65,7 +65,7 @@ OBJCOPY = '/usr/bin/llvm-objcopy-17'
 # looks first, it would replace the image's libc++ headers for every project
 # while the libc++.a that links stays the image's. Static only, so that the
 # fuzz target needs nothing at run time.
-LIBCXX17_PROJECTS = ('arrow', 'poco')
+LIBCXX17_PROJECTS = ('arrow', 'mysql-server', 'poco')
 LIBCXX17_DIR = '/opt/libcxx17'
 LIBCXX17_PACKAGES = ('libc++-17-dev', 'libc++abi-17-dev')
 
@@ -132,9 +132,12 @@ def _use_libcxx17(env):
     print(f'[bug-benchmark] building against the libc++ in {LIBCXX17_DIR}')
 
 
-def set_up_build(env):
+def set_up_build(env, weaken_stub_main=True):
     """Sets CFLAGS/CXXFLAGS/LDFLAGS in |env|, whose CC is libafl_cc, for a bug
-    benchmark; also changes the fuzzer's runtime archives."""
+    benchmark; also changes the fuzzer's runtime archives. |weaken_stub_main|
+    is for a fuzzer whose compiler leaves the program's main as it is: StorFuzz
+    weakens that main itself, its stub's strong main then being the one that
+    links (and, with CONFIGURE set, calls the program's)."""
     # No -std: these projects pick their own, mostly C++17 or later, and some
     # hand CXXFLAGS to the C compiler, which rejects one.
     flags = ['--libafl'] + CFLAGS
@@ -147,6 +150,7 @@ def set_up_build(env):
     env['LIBRARY_PATH'] = ':'.join(
         filter(None, ['/usr/local/lib', env.get('LIBRARY_PATH')]))
     _weaken_runtime_symbols(os.path.dirname(env['CC']))
-    _weaken_stub_main(env.get('FUZZER_LIB'))
+    if weaken_stub_main:
+        _weaken_stub_main(env.get('FUZZER_LIB'))
     if project() in LIBCXX17_PROJECTS:
         _use_libcxx17(env)
