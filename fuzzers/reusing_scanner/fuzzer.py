@@ -29,8 +29,11 @@ cut it short; max_total_time still bounds it.
 """
 
 import os
+import re
 import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 from fuzzers import utils
@@ -69,6 +72,119 @@ _ABILIST_SKIP = {
 # condition_variable uses pthread_cond_clockwait (glibc 2.30), and
 # -D_FORTIFY_SOURCE turns explicit_bzero into __explicit_bzero_chk.
 _COMMON_DISCARD_SYMBOLS = ('pthread_cond_clockwait', '__explicit_bzero_chk')
+
+
+# --- bug_ benchmarks: OSS-Fuzz projects at HEAD, written for clang 15+ ---
+#
+# Their build systems pass -W options clang 11 does not know, which -Werror
+# turns into errors (assimp, rapidjson), and narrow in constexpr-if conditions,
+# which only clang 11 rejects (duckdb).
+_BUG_BENCHMARK_CFLAGS = ' -Wno-unknown-warning-option'
+_BUG_BENCHMARK_CXXFLAGS = _BUG_BENCHMARK_CFLAGS + ' -Wno-c++11-narrowing'
+# They also assume the gnu++17 default of clang 16+ (ninja: std::optional);
+# clang 11 defaults to gnu++14. A wrapper rather than CXXFLAGS, so that the
+# option comes first and a -std of the project's own still wins, and so that
+# it never reaches a C compile.
+_CXX17_WRAPPER = '/usr/local/bin/angora-clang++-gnu17'
+
+# How often the taint build of a bug_ benchmark may run. Each failed link names
+# the uninstrumented functions the abilist lacks -- assembly (zstd, libsodium,
+# openssl), system static archives and libraries only a test program links
+# (libevent, janus-gateway, wazuh) -- and the next run has them.
+_MAX_TAINT_BUILDS = 4
+_TAINT_LOG_PATH = '/tmp/reusing_scanner_taint_build.log'
+# dfs$<name>: an uninstrumented function called as if instrumented.
+# __wrap_<name>: a -Wl,--wrap wrapper that the uninstrumented runtime must
+# reach under its own name (uwebsockets). The closing quote keeps out names
+# that parallel linkers cut short by writing over each other.
+_UNDEFINED_REGEX = re.compile(
+    r"undefined reference to `(?:dfs\$([A-Za-z_][\w.]*)|(__wrap_\w+))'")
+
+
+def _is_bug_hunting_benchmark():
+    return os.environ.get('BENCHMARK', '').startswith('bug_')
+
+
+def _write_cxx17_wrapper():
+    with open(_CXX17_WRAPPER, 'w', encoding='utf-8') as wrapper:
+        wrapper.write('#!/bin/sh\n'
+                      f'exec {SCANNER_BIN}/angora-clang++ -std=gnu++17 "$@"\n')
+    os.chmod(_CXX17_WRAPPER, 0o755)
+    return _CXX17_WRAPPER
+
+
+def _build_logged(env, log_path):
+    """utils.build_benchmark with its output also written to |log_path|."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = os.dup(1), os.dup(2)
+    with subprocess.Popen(['tee', log_path], stdin=subprocess.PIPE) as tee:
+        os.dup2(tee.stdin.fileno(), 1)
+        os.dup2(tee.stdin.fileno(), 2)
+        try:
+            utils.build_benchmark(env)
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            os.close(saved[0])
+            os.close(saved[1])
+            tee.stdin.close()
+
+
+def _missing_from_abilist(log_path, abilist):
+    """Functions the failed taint build in |log_path| needs uninstrumented and
+    |abilist| does not list yet."""
+    with open(log_path, errors='replace') as log:
+        found = {a or b for a, b in _UNDEFINED_REGEX.findall(log.read())}
+    with open(abilist, encoding='utf-8') as handle:
+        listed = handle.read()
+    return sorted(s for s in found if f'fun:{s}=uninstrumented\n' not in listed)
+
+
+def _remove_new(directory, before):
+    """Removes what was added to |directory| since its listing |before|."""
+    for item in set(os.listdir(directory)) - before:
+        item_path = os.path.join(directory, item)
+        if os.path.isdir(item_path) and not os.path.islink(item_path):
+            shutil.rmtree(item_path)
+        else:
+            os.remove(item_path)
+
+
+def _build_taint_learning_abilist(env, abilist, out):
+    """Taint build of a bug_ benchmark: built again, from clean sources, for
+    as long as a failed link names functions to add to |abilist|."""
+    src = os.environ['SRC']
+    # Usually the project's checkout under |src|, where build.sh expects to
+    # start.
+    cwd = os.getcwd()
+    out_before = set(os.listdir(out))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        backup = os.path.join(temp_dir, 'src')
+        shutil.copytree(src, backup, symlinks=True)
+        for attempt in range(1, _MAX_TAINT_BUILDS + 1):
+            try:
+                _build_logged(env, _TAINT_LOG_PATH)
+                return
+            except subprocess.CalledProcessError:
+                missing = _missing_from_abilist(_TAINT_LOG_PATH, abilist)
+                if not missing or attempt == _MAX_TAINT_BUILDS:
+                    raise
+            print(f'[reusing-scanner] taint build {attempt} failed; adding '
+                  f'{len(missing)} uninstrumented functions to the abilist '
+                  f'and building again: {missing}')
+            with open(abilist, 'a', encoding='utf-8') as handle:
+                handle.write(f'# learned from taint build {attempt}\n')
+                for symbol in missing:
+                    handle.write(f'fun:{symbol}=uninstrumented\n'
+                                 f'fun:{symbol}=discard\n')
+            _remove_new(out, out_before)
+            os.chdir('/')
+            shutil.rmtree(src)
+            shutil.copytree(backup, src, symlinks=True)
+            os.chdir(cwd)
 
 
 def _ldd_paths(binary):
@@ -223,6 +339,10 @@ def build():
     base_env['CFLAGS'] = '-DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION'
     base_env['CXXFLAGS'] = '-DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION'
     base_env['ANGORA_PASS_LOG_DIR'] = out
+    if _is_bug_hunting_benchmark():
+        base_env['CFLAGS'] += _BUG_BENCHMARK_CFLAGS
+        base_env['CXXFLAGS'] += _BUG_BENCHMARK_CXXFLAGS
+        base_env['CXX'] = _write_cxx17_wrapper()
 
     # --- fast binary ---
     fast_env = base_env.copy()
@@ -266,7 +386,10 @@ def build():
             os.rename(lib, lib + '.bak')
             renamed.append(lib)
     try:
-        utils.build_benchmark(taint_env)
+        if _is_bug_hunting_benchmark():
+            _build_taint_learning_abilist(taint_env, abilist, out)
+        else:
+            utils.build_benchmark(taint_env)
     finally:
         for lib in renamed:
             os.rename(lib + '.bak', lib)
@@ -314,10 +437,20 @@ def fuzz(input_corpus, output_corpus, target_binary):
     dry_run_opt_in_path, _ = angora_fuzzer._get_dry_run_paths()  # pylint: disable=protected-access
     Path(dry_run_opt_in_path).touch()
 
+    # taint_scan binds its forkserver socket at
+    # <out>/.taint_scan/tmp/forksrv_socket_0, which under the filestore path
+    # exceeds the 108-byte unix socket limit ("path must be shorter than
+    # SUN_LEN"). Hand it a short symlink to the same directory instead; the
+    # results still land in the filestore as the scan goes.
+    short_dir = Path('/tmp/ts')
+    if short_dir.is_symlink() or short_dir.exists():
+        short_dir.unlink()
+    short_dir.symlink_to(scan_dir, target_is_directory=True)
+
     command = [
         os.path.join(out, 'taint_scan'),
         '-i', input_corpus,
-        '-o', str(scan_dir),
+        '-o', str(short_dir),
         '-t', target_binary + '.taint',
         '--',
         target_binary + '.fast', '@@',
