@@ -50,6 +50,18 @@ for b in "${BENCH_LIST[@]}"; do
     { echo "[!] No seeds in $SEED_DIR/$b" >&2; exit 1; }
 done
 
+# The dispatcher runs from these local images (as start.sh builds them); a
+# missing one makes docker try gcr.io and the dispatcher exit 125.
+if [[ -z "$(docker images -q gcr.io/fuzzbench/base-image 2>/dev/null)" ]]; then
+  echo "[+] Building base-image"
+  docker build -f docker/base-image/Dockerfile -t gcr.io/fuzzbench/base-image .
+fi
+if [[ -z "$(docker images -q gcr.io/fuzzbench/dispatcher-image 2>/dev/null)" ]]; then
+  echo "[+] Building dispatcher-image"
+  docker build -f docker/dispatcher-image/Dockerfile \
+    -t gcr.io/fuzzbench/dispatcher-image docker/dispatcher-image
+fi
+
 mkdir -p "$CONF_DIR"
 SCAN_CONFIG="$CONF_DIR/$SCAN_EXP.yaml"
 FUZZ_CONFIG="$CONF_DIR/$FUZZ_EXP.yaml"
