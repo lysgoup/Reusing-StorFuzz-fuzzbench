@@ -19,6 +19,7 @@
 #   TAG             MMDD-HHMM          experiment names: scan-<TAG>, fuzz-<TAG>
 #   RUNNERS_CPUS / MEASURERS_CPUS / RUNNERS_CPUS_OFFSET   passed through
 #   SKIP_SCAN=1     reuse scan-<TAG> from an earlier run
+#   SCAN_EXP / FUZZ_EXP   override the two experiment names
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -30,8 +31,8 @@ TRIALS="${TRIALS:-1}"
 MAX_TOTAL_TIME="${MAX_TOTAL_TIME:-86400}"
 SCAN_TIME="${SCAN_TIME:-86400}"
 TAG="${TAG:-$(date +%m%d-%H%M)}"
-SCAN_EXP="scan-$TAG"
-FUZZ_EXP="fuzz-$TAG"
+SCAN_EXP="${SCAN_EXP:-scan-$TAG}"
+FUZZ_EXP="${FUZZ_EXP:-fuzz-$TAG}"
 CONF_DIR="$PWD/experiment-configs"
 
 if [[ -f .venv/bin/activate ]]; then
