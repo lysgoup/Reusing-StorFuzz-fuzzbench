@@ -127,7 +127,13 @@ def _use_libcxx17(env):
         _install_libcxx17()
     utils.append_flags(
         'CXXFLAGS',
-        ['-nostdinc++', '-isystem', f'{LIBCXX17_DIR}/include/c++/v1'], env)
+        # -nostdinc++ leaves -stdlib=libc++ unused when compiling, and the
+        # warning about that fails flag checks such as mysql-server's.
+        [
+            '-nostdinc++', '-isystem', f'{LIBCXX17_DIR}/include/c++/v1',
+            '-Wno-unused-command-line-argument'
+        ],
+        env)
     env['LIBRARY_PATH'] = f'{LIBCXX17_DIR}/lib:{env["LIBRARY_PATH"]}'
     print(f'[bug-benchmark] building against the libc++ in {LIBCXX17_DIR}')
 

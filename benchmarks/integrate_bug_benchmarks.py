@@ -229,6 +229,24 @@ done
 """
 
 
+# bug-benchmark: what mysql-server's sources need to build against libc++ 17.
+# mysql_json_encode_imp.cc calls sprintf without <cstdio>, which libc++ does
+# not bring in through other headers; rest_host_cache_entries.cc hands
+# rapidjson a std::chrono::seconds count, a long long in libc++, for which
+# rapidjson has no exact constructor.
+_MYSQL_LIBCXX_FIXES = """\
+f=sql/server_component/mysql_json_encode_imp.cc  # bug-benchmark
+grep -q '<cstdio>' $f || sed -i '0,/^#include/s//#include <cstdio>\\n#include/' $f
+sed -i 's/object\\.AddMember("secondsRemainingTtl",/object.AddMember<int64_t>("secondsRemainingTtl",/' \\
+    router/src/rest_host_cache/src/rest_host_cache_entries.cc
+"""
+
+# bug-benchmark: what llvm's build.sh does once llvm-isel-fuzzer is built.
+_LLVM_TARGET_ONLY = """\
+mv $OUT/llvm-isel-fuzzer $OUT/llvm-isel-fuzzer--riscv64-O2  # bug-benchmark
+exit 0
+"""
+
 # What the pinned image or our fuzzers need changed in a project's HEAD, per
 # project and file: (pattern, replacement, done) regex substitutions, done
 # being text that is there once the substitution is. A pattern that matches
@@ -293,7 +311,17 @@ PROJECT_PATCHES = {
     },
     'llvm': {
         # -fsanitize=vptr needs RTTI, which LLVM builds without.
-        'build.sh': [_extra_flags('-fno-sanitize=vptr')],
+        'build.sh': [_extra_flags('-fno-sanitize=vptr'),
+                     # Only llvm-isel-fuzzer, which the benchmark's
+                     # llvm-isel-fuzzer--riscv64-O2 is: all of its fuzzers
+                     # and their copies, ASan builds of LLVM each, take more
+                     # disk than an image layer can hold.
+                     (r'\nfor fuzzer in "\$\{FUZZERS\[@\]\}"; do\n',
+                      '\nfor fuzzer in llvm-isel-fuzzer; do  # bug-benchmark\n',
+                      'for fuzzer in llvm-isel-fuzzer; do'),
+                     (r'(\n  cp bin/\$fuzzer \$OUT\ndone\n)',
+                      lambda m: m.group(1) + _LLVM_TARGET_ONLY,
+                      _LLVM_TARGET_ONLY)],
     },
     'mysql-server': {
         # Its HEAD wants libcurl and libudev, which base-builder-24.04 has.
@@ -301,6 +329,14 @@ PROJECT_PATCHES = {
                         r'\1 libcurl4-openssl-dev', 'libcurl4-openssl-dev'),
                        (r'libcurl4-openssl-dev', 'libcurl4-openssl-dev libudev-dev',
                         'libudev-dev')],
+        # -fsanitize=vptr makes xplugin_unit_tests need the typeinfo of THD,
+        # which nothing it links defines.
+        'build.sh': [_extra_flags('-fno-sanitize=vptr'),
+                     # Its sources and the libc++ 17 it builds against.
+                     (r'\ncd mysql-server\n',
+                      lambda m: '\ncd mysql-server\n' + _MYSQL_LIBCXX_FIXES,
+                      'f=sql/server_component/mysql_json_encode_imp.cc  '
+                      '# bug-benchmark')],
     },
     'mariadb': {
         # -fsanitize=vptr needs the RTTI that parts of mariadb build without.
