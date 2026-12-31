@@ -1,0 +1,126 @@
+diff --git a/fuzzers/fuzzbench/Cargo.toml b/fuzzers/fuzzbench/Cargo.toml
+index 916ae5b..6a10d0d 100644
+--- a/fuzzers/fuzzbench/Cargo.toml
++++ b/fuzzers/fuzzbench/Cargo.toml
+@@ -27,7 +27,7 @@ which = "6.0"
+ [dependencies]
+ libafl = { path = "../../libafl/" }
+ libafl_bolts = { path = "../../libafl_bolts/" }
+-libafl_targets = { path = "../../libafl_targets/", features = ["sancov_pcguard_hitcounts", "sancov_cmplog", "libfuzzer"] }
++libafl_targets = { path = "../../libafl_targets/", features = ["sancov_pcguard_hitcounts", "libfuzzer"] }
+ # TODO Include it only when building cc
+ libafl_cc = { path = "../../libafl_cc/" }
+ clap = { version = "4.0", features = ["default"] }
+diff --git a/fuzzers/fuzzbench/src/bin/libafl_cc.rs b/fuzzers/fuzzbench/src/bin/libafl_cc.rs
+index 972c99c..2e7b974 100644
+--- a/fuzzers/fuzzbench/src/bin/libafl_cc.rs
++++ b/fuzzers/fuzzbench/src/bin/libafl_cc.rs
+@@ -16,8 +16,9 @@ pub fn main() {
+ 
+         dir.pop();
+ 
+-        // Must be always present, even without --libafl
+-        args.push("-fsanitize-coverage=trace-pc-guard,trace-cmp".into());
++        // Must be always present, even without --libafl. No trace-cmp: without
++        // cmplog nothing reads the comparison hooks it would insert.
++        args.push("-fsanitize-coverage=trace-pc-guard".into());
+ 
+         let mut cc = ClangWrapper::new();
+ 
+@@ -33,7 +34,6 @@ pub fn main() {
+             .parse_args(&args)
+             .expect("Failed to parse the command line")
+             .link_staticlib(&dir, "fuzzbench")
+-            .add_pass(LLVMPasses::CmpLogRtn)
+             .run()
+             .expect("Failed to run the wrapped compiler")
+         {
+diff --git a/fuzzers/fuzzbench/src/lib.rs b/fuzzers/fuzzbench/src/lib.rs
+index df36658..32dcc8e 100644
+--- a/fuzzers/fuzzbench/src/lib.rs
++++ b/fuzzers/fuzzbench/src/lib.rs
+@@ -24,18 +24,12 @@ use libafl::{
+     fuzzer::{Fuzzer, StdFuzzer},
+     inputs::{BytesInput, HasTargetBytes},
+     monitors::{SimpleMonitor, OnDiskTOMLMonitor},
+-    mutators::{
+-        scheduled::havoc_mutations, token_mutations::I2SRandReplace, tokens_mutations,
+-        StdMOptMutator, StdScheduledMutator, Tokens,
+-    },
++    mutators::{scheduled::havoc_mutations, tokens_mutations, StdMOptMutator, Tokens},
+     observers::{CanTrack, HitcountsMapObserver, TimeObserver},
+     schedulers::{
+         powersched::PowerSchedule, IndexesLenTimeMinimizerScheduler, StdWeightedScheduler,
+     },
+-    stages::{
+-        calibrate::CalibrationStage, power::StdPowerMutationalStage, StdMutationalStage,
+-        TracingStage,
+-    },
++    stages::{calibrate::CalibrationStage, power::StdPowerMutationalStage},
+     state::{HasCorpus, StdState},
+     Error, HasMetadata,
+ };
+@@ -49,9 +43,7 @@ use libafl_bolts::{
+ };
+ #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+ use libafl_targets::autotokens;
+-use libafl_targets::{
+-    libfuzzer_initialize, libfuzzer_test_one_input, std_edges_map_observer, CmpLogObserver,
+-};
++use libafl_targets::{libfuzzer_initialize, libfuzzer_test_one_input, std_edges_map_observer};
+ #[cfg(unix)]
+ use nix::unistd::dup;
+ 
+@@ -257,8 +249,6 @@ fn fuzz(
+     // Create an observation channel to keep track of the execution time
+     let time_observer = TimeObserver::new("time");
+ 
+-    let cmplog_observer = CmpLogObserver::new("cmplog", true);
+-
+     let map_feedback = MaxMapFeedback::new(&edges_observer);
+ 
+     let calibration = CalibrationStage::new(&map_feedback);
+@@ -303,9 +293,6 @@ fn fuzz(
+         println!("Warning: LLVMFuzzerInitialize failed with -1");
+     }
+ 
+-    // Setup a randomic Input2State stage
+-    let i2s = StdMutationalStage::new(StdScheduledMutator::new(tuple_list!(I2SRandReplace::new())));
+-
+     // Setup a MOPT mutator
+     let mutator = StdMOptMutator::new(
+         &mut state,
+@@ -333,8 +320,6 @@ fn fuzz(
+         ExitKind::Ok
+     };
+ 
+-    let mut tracing_harness = harness;
+-
+     // Create the executor for an in-process function with one observer for edge coverage and one for the execution time
+     let mut executor = InProcessExecutor::with_timeout(
+         &mut harness,
+@@ -345,21 +330,10 @@ fn fuzz(
+         timeout,
+     )?;
+ 
+-    // Setup a tracing stage in which we log comparisons
+-    let tracing = TracingStage::new(
+-        InProcessExecutor::with_timeout(
+-            &mut tracing_harness,
+-            tuple_list!(cmplog_observer),
+-            &mut fuzzer,
+-            &mut state,
+-            &mut mgr,
+-            timeout * 10,
+-        )?,
+-        // Give it more time!
+-    );
+-
+     // The order of the stages matter!
+-    let mut stages = tuple_list!(calibration, tracing, i2s, power);
++    // No cmplog: no tracing or i2s stage (and, in libafl_cc and Cargo.toml, no
++    // trace-cmp, CmpLogRtn or sancov_cmplog). Everything else is libafl_stats.
++    let mut stages = tuple_list!(calibration, power);
+ 
+     // Read tokens
+     if state.metadata_map().get::<Tokens>().is_none() {
