@@ -38,18 +38,15 @@ BUG_BENCHMARK_NO_TARGET_STUB = (
     '__attribute__((weak)) int LLVMFuzzerTestOneInput('
     'const unsigned char *data, unsigned long size) { return 0; }\n')
 
-# bug-benchmark: programs built with coverage that the build runs (osquery's
-# protoc, several at once) write their profiles here rather than all to
-# default.profraw in the working directory, which crashes them (%m merges,
-# under a lock). The measurer sets its own LLVM_PROFILE_FILE.
-BUG_BENCHMARK_BUILD_PROFILES = '/tmp/bug-benchmark-build-profiles'
-
 # bug-benchmark: flags appended to CFLAGS and CXXFLAGS ('flags') or to
 # CXXFLAGS only ('cxxflags'), for what clang 15 does differently, and
 # 'weak_main' (above).
 BUG_BENCHMARK_FLAGS = {
     # Compiles its fuzz target without -std; clang 15 defaults to C++14.
     'bug_ninja_c81aa3': {'cxxflags': ['-std=c++17']},
+    # Same for its harnesses, which build.sh compiles with $CXX $CXXFLAGS
+    # after the CMake build (which sets its own -std).
+    'bug_duckdb_1855fd': {'cxxflags': ['-std=c++17']},
     # Its CMake requires PIE links, which clang 15 does not default to, and
     # it links $LIB_FUZZING_ENGINE into every program it builds, protoc
     # among them, which have a main of their own.
@@ -84,8 +81,6 @@ def _set_up_bug_benchmark(benchmark):
     utils.append_flags('CFLAGS', fixes.get('flags', []))
     utils.append_flags('CXXFLAGS',
                        fixes.get('flags', []) + fixes.get('cxxflags', []))
-    os.environ['LLVM_PROFILE_FILE'] = os.path.join(BUG_BENCHMARK_BUILD_PROFILES,
-                                                   '%m.profraw')
 
 
 def build():
@@ -100,11 +95,8 @@ def build():
     os.environ['CXX'] = 'clang++'
     os.environ['FUZZER_LIB'] = LIBFUZZER
 
-    if not os.getenv('BENCHMARK', '').startswith(BUG_BENCHMARK_PREFIX):
-        utils.build_benchmark()
-        return
-    _set_up_bug_benchmark(os.environ['BENCHMARK'])
-    try:
-        utils.build_benchmark()
-    finally:
-        shutil.rmtree(BUG_BENCHMARK_BUILD_PROFILES, ignore_errors=True)
+    benchmark = os.getenv('BENCHMARK', '')
+    if benchmark.startswith(BUG_BENCHMARK_PREFIX):
+        _set_up_bug_benchmark(benchmark)
+
+    utils.build_benchmark()
