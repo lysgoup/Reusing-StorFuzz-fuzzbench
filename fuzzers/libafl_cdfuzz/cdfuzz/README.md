@@ -88,9 +88,18 @@ Output, beside `stats.toml`:
    was hit. Upstream's analysis still sees block ids (sequential, distinct)
    and prints its lines from them; the pass checks that every line's edge
    number equals `cur>>1 ^ succ` of the blocks it names.
-2. **Per module, at OptimizerLast**, instead of a whole-program LTO run at
-   FullLTOEarly (LLVM 13, legacy PM). The analysis is per function, so
-   only inlining across files differs; no other arm here is built with LTO.
+2. **Per module, at PipelineStart**, instead of a whole-program LTO run at
+   FullLTOEarly (LLVM 13, legacy PM). CDFuzz's afl-clang-fast replaces
+   -O1/-O2/-O3 with -O0, so its analysis sees unoptimized IR; here it sees
+   the front end's output before any optimization, and the binary is still
+   built at -O3 (the edge stores survive the pipeline). Against the original
+   build on 19 FuzzBench targets (on mbedtls the original pass aborts: an
+   LLVM assertion in upstream's getSExtValue() on a >64-bit constant),
+   97.9–100% of the original's distinct tokens are in this dictionary; this one has more lines (per-module
+   analysis: header/inline code is seen once per file, and upstream's string
+   handler depends on use-list order, which differs from the LTO module).
+   An analysis after optimization (OptimizerLast, the first version of this
+   port) kept only 68–92% of the original's tokens.
 3. **LLVM 17.** Opaque pointers: upstream's `bitcast` path in its string
    handler can no longer occur. Everything else is the same API.
 4. **Havoc is LibAFL's.** AFL's havoc mutations — including the havoc

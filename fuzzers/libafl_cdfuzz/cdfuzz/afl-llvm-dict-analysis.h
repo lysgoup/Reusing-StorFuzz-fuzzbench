@@ -20,6 +20,15 @@
 #include <unistd.h>
 #include <unordered_map>
 
+// LLVM 17 here is a release build (assertions off), but its headers' inline
+// assertions are compiled into the plugin unless NDEBUG is set. On IR before
+// optimization, upstream's getSExtValue() meets >64-bit constants (bignum
+// code in mbedtls, openthread) and the assertion would abort clang; with it
+// off, the low 64 bits are read, as in a release build of LLVM.
+#ifndef NDEBUG
+#define NDEBUG
+#endif
+
 #include "llvm/ADT/Statistic.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LegacyPassManager.h"

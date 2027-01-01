@@ -280,8 +280,12 @@ class CDFuzzPass : public PassInfoMixin<CDFuzzPass> {
 }  // namespace
 
 extern "C" ::llvm::PassPluginLibraryInfo LLVM_ATTRIBUTE_WEAK llvmGetPassPluginInfo() {
-  return {LLVM_PLUGIN_API_VERSION, "CDFuzzPass", "v0.1", [](PassBuilder &PB) {
-            PB.registerOptimizerLastEPCallback(
+  // At the start of the optimization pipeline: CDFuzz's afl-clang-fast
+  // replaces -O1/-O2/-O3 with -O0, so its analysis (at FullLTOEarly) sees
+  // unoptimized IR. Here the IR is the same front-end output, before any
+  // optimization; the stores put on the edges survive the -O3 pipeline.
+  return {LLVM_PLUGIN_API_VERSION, "CDFuzzPass", "v0.2", [](PassBuilder &PB) {
+            PB.registerPipelineStartEPCallback(
                 [](ModulePassManager &MPM, OptimizationLevel) { MPM.addPass(CDFuzzPass()); });
           }};
 }
