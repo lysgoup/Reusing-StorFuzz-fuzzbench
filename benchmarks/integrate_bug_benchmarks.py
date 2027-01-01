@@ -278,7 +278,38 @@ PROJECT_PATCHES = {
     'cpython3': {
         # Its mimalloc clashes with the one in the fuzzer's runtime.
         'build.sh': [(r'(\./configure "\$\{FLAGS\[@\]:-\}")',
-                      r'\1 --without-mimalloc', '--without-mimalloc')],
+                      r'\1 --without-mimalloc', '--without-mimalloc'),
+                     # The reusing scanner's taint build names its extension
+                     # modules' init functions dfs$PyInit_*, so they fail to
+                     # import and are renamed; their install then finds them
+                     # gone, and ensurepip, which needs them, fails. The
+                     # fuzzers do not import them.
+                     (r'\n(\./configure "\$\{FLAGS\[@\]:-\}")',
+                      '\nif [ "$FUZZER" = reusing_scanner ]; then  '
+                      '# bug-benchmark\n'
+                      "  sed -i 's/if test $$i != X; then/"
+                      "if test $$i != X -a -e $$i; then/' Makefile.pre.in\n"
+                      '  FLAGS+=("--without-ensurepip")\n'
+                      'fi\n\\1',
+                      'if test $$i != X -a -e $$i')],
+    },
+    'duckdb': {
+        # The reusing scanner's libc++ 11 does not convert reference_wrapper<T>
+        # to reference_wrapper<const T>, the key of expression_map_t: give
+        # it the T& instead.
+        'build.sh': [(r'\nmake relassert ',
+                      '\nif [ "$FUZZER" = reusing_scanner ]; then  '
+                      '# bug-benchmark\n'
+                      "  sed -i -e 's/group_ids\\[member\\] = /"
+                      "group_ids[member.get()] = /' \\\n"
+                      "      -e 's/equivalence_set_map\\[right_expr\\] = /"
+                      "equivalence_set_map[right_expr.get()] = /' \\\n"
+                      '      src/optimizer/filter_combiner.cpp\n'
+                      "  sed -i 's/non_repeatable_operators\\.find(op)/"
+                      "non_repeatable_operators.find(op.get())/' \\\n"
+                      '      src/execution/operator/set/'
+                      'recursive_cte_scheduling.cpp\n'
+                      'fi\nmake relassert ', 'group_ids[member.get()]')],
     },
     'ffmpeg': {
         # A dependency's configure.ac asks for Automake 1.16.3; the image has
@@ -307,7 +338,31 @@ PROJECT_PATCHES = {
                      (r'\ncmake "\$\{cmake_args\[@\]\}"',
                       "\nsed -i 's/CMAKE_C_STANDARD 23/CMAKE_C_STANDARD 11/' "
                       'ci/cmake-preloads/config-oss-fuzz.cmake'
-                      '\ncmake "${cmake_args[@]}"', 'CMAKE_C_STANDARD 11/')],
+                      '\ncmake "${cmake_args[@]}"', 'CMAKE_C_STANDARD 11/'),
+                     # The reusing scanner's taint build would run the seed
+                     # generator instrumented, for hours. The experiments
+                     # bring their own seeds.
+                     (r'\n(\./build/Testing/TestFuzzServerSeedGen [^\n]*\n'
+                      r'(?:(?:#|\./build/Testing/TestFuzzServerSeedGen |cp )'
+                      r'[^\n]*\n)*'
+                      r'zip [^\n]*TestFuzzServer_seed_corpus\.zip[^\n]*\n)',
+                      lambda m: '\nif [ "$FUZZER" != reusing_scanner ] || '
+                      '[ -z "$USE_TRACK" ]; then  # bug-benchmark\n' +
+                      m.group(1) + 'fi\n', '[ -z "$USE_TRACK" ]; then')],
+    },
+    'json': {
+        # Its unit tests, built only to download test data, take the reusing
+        # scanner's instrumentation hours per file; the fuzzers do not need
+        # them. FUZZER is kept first: build.sh reuses the name in a loop.
+        'build.sh': [(r'\A((?:#[^\n]*\n|[ \t]*\n)*)',
+                      lambda m: m.group(1) +
+                      'BUILD_FUZZER=$FUZZER  # bug-benchmark\n',
+                      'BUILD_FUZZER=$FUZZER  # bug-benchmark'),
+                     (r'\n(mkdir build-tests\n(?:[^\n]*\n)*?'
+                      r'ctest --test-dir build-tests -R download_test_data\n)',
+                      lambda m: '\nif [ "$BUILD_FUZZER" != reusing_scanner ]; '
+                      'then  # bug-benchmark\n' + m.group(1) + 'fi\n',
+                      'then  # bug-benchmark\nmkdir build-tests')],
     },
     'llvm': {
         # -fsanitize=vptr needs RTTI, which LLVM builds without.
@@ -321,7 +376,25 @@ PROJECT_PATCHES = {
                       'for fuzzer in llvm-isel-fuzzer; do'),
                      (r'(\n  cp bin/\$fuzzer \$OUT\ndone\n)',
                       lambda m: m.group(1) + _LLVM_TARGET_ONLY,
-                      _LLVM_TARGET_ONLY)],
+                      _LLVM_TARGET_ONLY),
+                     # The reusing scanner's instrumentation takes hours on
+                     # each backend's tables: it builds the one riscv64 needs.
+                     (r'\ncase "\$\{LIB_FUZZING_ENGINE\}" in\n',
+                      '\nif [ "$FUZZER" = reusing_scanner ]; then  '
+                      '# bug-benchmark\n'
+                      '  CMAKE_EXTRA_ARGS+=(-DLLVM_TARGETS_TO_BUILD=RISCV\n'
+                      # whose assembly (BLAKE3) calls C by names the taint
+                      # build renames.
+                      '      -DLLVM_DISABLE_ASSEMBLY_FILES=ON)\n'
+                      # Built for the taint build, its tablegens misread the
+                      # .td files: it runs the fast build's, which the
+                      # scanner keeps there.
+                      '  if [ -n "$USE_TRACK" ]; then\n'
+                      '    CMAKE_EXTRA_ARGS+=(-DLLVM_NATIVE_TOOL_DIR='
+                      '/usr/local/bin/reusing-scanner-fast-programs)\n'
+                      '  fi\n'
+                      'fi\ncase "${LIB_FUZZING_ENGINE}" in\n',
+                      '-DLLVM_TARGETS_TO_BUILD=RISCV')],
     },
     'mysql-server': {
         # Its HEAD wants libcurl and libudev, which base-builder-24.04 has.
@@ -396,7 +469,22 @@ PROJECT_PATCHES = {
                      # take. That target is not the benchmark's.
                      (r'if \[ -x "\$OUT/wallet-cache_fuzz_tests" \]',
                       'if false && [ -x "$OUT/wallet-cache_fuzz_tests" ]',
-                      'if false && [ -x "$OUT/wallet-cache_fuzz_tests" ]')],
+                      'if false && [ -x "$OUT/wallet-cache_fuzz_tests" ]'),
+                     # The reusing scanner's taint build would run gen_corpus
+                     # instrumented, for hours. The experiments bring their
+                     # own seeds.
+                     # gen_corpus also runs itself when built (POST_BUILD).
+                     (r'\nmake -j\$\(nproc\) \$TARGETS\n',
+                      '\nif [ "$FUZZER" = reusing_scanner ] && '
+                      '[ -n "$USE_TRACK" ]; then  # bug-benchmark\n'
+                      '  TARGETS=${TARGETS/gen_corpus/}\nfi\n'
+                      'make -j$(nproc) $TARGETS\n',
+                      'TARGETS=${TARGETS/gen_corpus/}'),
+                     (r'\n\./gen_corpus/gen_corpus --force\n',
+                      '\nif [ "$FUZZER" != reusing_scanner ] || '
+                      '[ -z "$USE_TRACK" ]; then  # bug-benchmark\n'
+                      '  ./gen_corpus/gen_corpus --force\nfi\n',
+                      '[ -z "$USE_TRACK" ]; then')],
     },
     'opencv': {
         # -fsanitize=vptr needs RTTI, which opencv builds without.
@@ -415,6 +503,20 @@ PROJECT_PATCHES = {
                      # that use APIs OpenCV 5 removed are skipped.
                      (r'(\n-o \$OUT/\$fuzzer)\n', r'\1 || true\n',
                       '-o $OUT/$fuzzer || true')],
+    },
+    'openssl': {
+        # The reusing scanner's taint build renames C functions to dfs$*,
+        # which the hand-written assembly still calls by the plain name
+        # (OPENSSL_cpuid_setup): no-asm there, as for MSan and as
+        # benchmarks/openssl_x509 does.
+        'build.sh': [(r'(\nif \[\[ \$CFLAGS = \*sanitize=memory\* \]\]\nthen\n'
+                      r'  CONFIGURE_FLAGS="\$CONFIGURE_FLAGS no-asm"\nfi\n)',
+                      lambda m: m.group(1) +
+                      'if [ "$FUZZER" = reusing_scanner ]; then  '
+                      '# bug-benchmark\n'
+                      '  CONFIGURE_FLAGS="$CONFIGURE_FLAGS no-asm"\nfi\n',
+                      'if [ "$FUZZER" = reusing_scanner ]; then  '
+                      '# bug-benchmark')],
     },
     'osquery': {
         # It installs a CMake of its own, older than its HEAD asks for.
@@ -438,7 +540,49 @@ PROJECT_PATCHES = {
             # first cmake reads.
             (r'"-DCMAKE_EXE_LINKER_FLAGS=\$\{LIB_FUZZING_ENGINE\} ',
              '"-DCMAKE_EXE_LINKER_FLAGS=${LIB_FUZZING_ENGINE} -fuse-ld=lld ',
-             '${LIB_FUZZING_ENGINE} -fuse-ld=lld')],
+             '${LIB_FUZZING_ENGINE} -fuse-ld=lld'),
+            # The reusing scanner runs build.sh twice in one image.
+            (r'\nln -s /usr/include/locale\.h /usr/include/xlocale\.h\n',
+             '\n[ -e /usr/include/xlocale.h ] || '
+             'ln -s /usr/include/locale.h /usr/include/xlocale.h'
+             '  # bug-benchmark\n', '[ -e /usr/include/xlocale.h ] ||'),
+            # It turns ASan on itself. The reusing scanner builds without
+            # sanitizers, and under ASan its grpc plugin dies at build time.
+            # Its fuzzers then ask for Valgrind support instead, which sets
+            # nothing else, and it adds libFuzzer's coverage flags itself.
+            (r'\ncmake \\\n  -DOSQUERY_VERSION:string=0\.0\.0-fuzz \\\n'
+             r'  -DOSQUERY_ENABLE_ADDRESS_SANITIZER:BOOL=ON \\\n',
+             '\nOSQUERY_ASAN=ON  # bug-benchmark\n'
+             'OSQUERY_VALGRIND=OFF\n'
+             'if [ "$FUZZER" = reusing_scanner ]; then\n'
+             '  OSQUERY_ASAN=OFF; OSQUERY_VALGRIND=ON\n'
+             # Nor libFuzzer's coverage, whose runtime came with ASan.
+             "  sed -i -e '/^ *-fsanitize=fuzzer-no-link$/d' "
+             "-e '/^ *-fsanitize-coverage=edge,indirect-calls$/d' "
+             '../cmake/flags.cmake\n'
+             # Its OpenSSL's assembly calls C by names the taint build
+             # renames.
+             "  sed -i -e '/^    no-comp$/p' -e 's/^    no-comp$/    no-asm/' "
+             '../libraries/cmake/formula/openssl/CMakeLists.txt\n'
+             # Built for the taint build, they die under DFSan ("unsupported
+             # indirect call to vararg function open"): it runs the fast
+             # build's, which the scanner keeps there.
+             # Nor libFuzzer itself, whose runtime clashes with DFSan's: the
+             # scanner's harness library is the engine.
+             "  sed -i '/PRIVATE -fsanitize=fuzzer)$/d' "
+             '../osquery/main/harnesses/CMakeLists.txt\n'
+             '  if [ -n "$USE_TRACK" ]; then\n'
+             + ''.join(
+                 "    sed -i 's|\"$<TARGET_FILE:%s>\"|"
+                 "\"/usr/local/bin/reusing-scanner-fast-programs/%s\"|' "
+                 '../osquery/proto/CMakeLists.txt\n' % (tool, tool)
+                 for tool in ('protoc', 'grpc_cpp_plugin')) +
+             '  fi\n'
+             'fi\n'
+             'cmake \\\n  -DOSQUERY_VERSION:string=0.0.0-fuzz \\\n'
+             '  -DOSQUERY_ENABLE_ADDRESS_SANITIZER:BOOL=$OSQUERY_ASAN \\\n'
+             '  -DOSQUERY_ENABLE_VALGRIND_SUPPORT:BOOL=$OSQUERY_VALGRIND \\\n',
+             'OSQUERY_ASAN=ON  # bug-benchmark')],
     },
     'arrow': {
         # Tests and fuzz targets in one build: keep going past a test that the
@@ -454,7 +598,11 @@ PROJECT_PATCHES = {
                       'CC="" CXX="" CFLAGS="" CXXFLAGS="" LDFLAGS="" su',
                       'CXXFLAGS="" LDFLAGS="" su'),
                      (r'\n\.\./configure\n',
-                      lambda m: '\n' + _QUIET_CC, 'CC=/tmp/cc-quiet')],
+                      lambda m: '\n' + _QUIET_CC, 'CC=/tmp/cc-quiet'),
+                     # The reusing scanner runs build.sh twice in one image.
+                     (r'\nuseradd fuzzuser\n',
+                      '\nid -u fuzzuser >/dev/null 2>&1 || useradd fuzzuser'
+                      '  # bug-benchmark\n', '|| useradd fuzzuser')],
     },
     'pybind11': {
         # CMake looks for FuzzedDataProvider.h next to the first clang on PATH.
@@ -479,6 +627,14 @@ PROJECT_PATCHES = {
                       '\nfor c in libafl_cc libafl_cxx; do '
                       '[ -e mk/$c.mk ] || cp mk/clang.mk mk/$c.mk; done'
                       '\nsys/static.sh', 'for c in libafl_cc libafl_cxx'),
+                     # The same for the reusing scanner's angora-clang{,++}.
+                     (r'\nsys/static\.sh',
+                      '\nif [ "$FUZZER" = reusing_scanner ]; then  '
+                      '# bug-benchmark\n'
+                      '  for c in angora-clang angora-clang++; do '
+                      '[ -e mk/$c.mk ] || cp mk/clang.mk mk/$c.mk; done\n'
+                      'fi\nsys/static.sh',
+                      'for c in angora-clang angora-clang++'),
                      (r'\nsys/static\.sh',
                       "\nsed -i 's/$(CC) -r -nostdlib $(CFLAGS)/clang -r "
                       "-nostdlib/' libr/Makefile\nsys/static.sh",
@@ -528,6 +684,29 @@ PROJECT_PATCHES = {
         'Dockerfile': [(r'--with-toolset=clang',
                         '--with-toolset=clang --without-libraries=python,mpi',
                         '--without-libraries=python,mpi')],
+    },
+    'tdengine': {
+        # The fuzzer is linked by $CC with -lstdc++, but geos is C++ built
+        # against libc++ under the reusing scanner, whose angora-clang adds
+        # no C++ runtime: link with $CXX there.
+        'build.sh': [(r'\n\$CC \$CFLAGS \$LIB_FUZZING_ENGINE sql-fuzzer\.o ',
+                      '\nLINK_CC=$CC  # bug-benchmark\n'
+                      'if [ "$FUZZER" = reusing_scanner ]; then LINK_CC=$CXX; fi\n'
+                      '$LINK_CC $CFLAGS $LIB_FUZZING_ENGINE sql-fuzzer.o ',
+                      'LINK_CC=$CC  # bug-benchmark'),
+                     # The OpenSSL it builds needs no-asm under the reusing
+                     # scanner, as benchmarks/openssl_x509 does: its taint
+                     # build renames OPENSSL_cpuid_setup, which the assembly
+                     # calls by the plain name.
+                     (r'\n# Suppress deprecated literal operator warning',
+                      '\nif [ "$FUZZER" = reusing_scanner ]; then  '
+                      '# bug-benchmark\n'
+                      "  sed -i 's|COMMAND ./Configure --prefix=${_ins} "
+                      "no-shared --libdir=lib|COMMAND ./Configure "
+                      "--prefix=${_ins} no-shared no-asm --libdir=lib|' "
+                      './cmake/external.cmake\nfi'
+                      '\n# Suppress deprecated literal operator warning',
+                      'no-shared no-asm --libdir=lib')],
     },
     'tmux': {
         'Dockerfile': [_PIC_LIBEVENT],
