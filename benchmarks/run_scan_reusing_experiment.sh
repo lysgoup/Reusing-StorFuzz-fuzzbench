@@ -9,12 +9,20 @@
 #      not part of the budget, and the measurer stops at that cycle too.
 # Phase 2 starts only once every benchmark has exactly one finished scan.
 #
-# Usage (repo root, after setup_bug_server.sh and a reusing_scanner build):
-#   bash benchmarks/run_scan_reusing_experiment.sh
+# Usage (repo root, after setup_bug_server.sh):
+#   bash benchmarks/run_scan_reusing_experiment.sh [-r RUNNERS_CPUS]
+#        [-m MEASURERS_CPUS] [-o RUNNERS_CPUS_OFFSET]
+#   -r  CPUs for runners (1 per trial; the scan phase runs 1 per benchmark)
+#   -m  CPUs for measurers, placed right after the runners' CPUs
+#   -o  first CPU index: runners use OFFSET..OFFSET+r-1
+#   e.g. 42 runners on CPUs 100-141, 6 measurers after them:
+#   FUZZERS=libafl_reusing MAX_CYCLES=192 \
+#     bash benchmarks/run_scan_reusing_experiment.sh -r 42 -m 6 -o 100
 # Env:
 #   BASE_CONFIG     config.yaml        filestores etc. are taken from it
 #   SEED_DIR        ./_data            <SEED_DIR>/<benchmark>/ seeds
-#   BENCHMARKS      the 7 below        comma-separated
+#   BENCHMARKS      the 42 below       comma-separated (the bug
+#                                      benchmarks reusing_scanner builds)
 #   FUZZERS         libafl_reusing,storfuzz
 #   TRIALS          1                  phase-2 trials per fuzzer/benchmark
 #   MAX_CYCLES      96 (24h at 900s)   phase-2 fuzzing cycles per trial
@@ -26,15 +34,46 @@
 #                                      must exceed the dry run plus the cycles
 #   SCAN_TIME       86400              phase-1 upper bound per scan
 #   TAG             MMDD-HHMM          experiment names: scan-<TAG>, fuzz-<TAG>
-#   RUNNERS_CPUS / MEASURERS_CPUS / RUNNERS_CPUS_OFFSET   passed through
+#   RUNNERS_CPUS / MEASURERS_CPUS / RUNNERS_CPUS_OFFSET   as -r / -m / -o
 #   SKIP_SCAN=1     reuse scan-<TAG> from an earlier run
 #   SCAN_EXP / FUZZ_EXP   override the two experiment names
 set -euo pipefail
 
+while getopts 'r:m:o:h' opt; do
+  case "$opt" in
+    r) RUNNERS_CPUS="$OPTARG" ;;
+    m) MEASURERS_CPUS="$OPTARG" ;;
+    o) RUNNERS_CPUS_OFFSET="$OPTARG" ;;
+    *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 2 ;;
+  esac
+done
+for v in RUNNERS_CPUS MEASURERS_CPUS RUNNERS_CPUS_OFFSET; do
+  [[ -z "${!v:-}" || "${!v}" =~ ^[0-9]+$ ]] ||
+    { echo "[!] $v must be a number: ${!v}" >&2; exit 2; }
+done
+if [[ -n "${MEASURERS_CPUS:-}" && -z "${RUNNERS_CPUS:-}" ]]; then
+  echo "[!] -m needs -r" >&2; exit 2
+fi
+if [[ -n "${RUNNERS_CPUS:-}" ]]; then
+  first=${RUNNERS_CPUS_OFFSET:-0}
+  echo "[+] CPUs: runners $first-$((first + RUNNERS_CPUS - 1))${MEASURERS_CPUS:+, measurers $((first + RUNNERS_CPUS))-$((first + RUNNERS_CPUS + MEASURERS_CPUS - 1))} (of $(nproc))"
+fi
+
 cd "$(dirname "$0")/.."
 BASE_CONFIG="${BASE_CONFIG:-config.yaml}"
 SEED_DIR="$(realpath -m "${SEED_DIR:-$PWD/_data}")"
-BENCHMARKS="${BENCHMARKS:-bug_cpp-httplib_3b6db5,bug_fmt_3c181a,bug_libgit2_7d179f,bug_libzmq_464933,bug_mongoose_7167b1,bug_spdlog_c8143c,bug_stb_218669}"
+BENCHMARKS="${BENCHMARKS:-bug_capstone_111bc1,bug_coturn_ccfeaa,\
+bug_cpp-httplib_3b6db5,bug_cpython3_8eace6,bug_duckdb_1855fd,\
+bug_flatbuffers_0eece1,bug_fmt_3c181a,bug_freerdp_e6bf43,bug_git_dec13a,\
+bug_imagemagick_b2a132,bug_janus-gateway_0ff90f,bug_json_8b44d8,\
+bug_leveldb_294655,bug_libgit2_7d179f,bug_libphonenumber_48eba2,\
+bug_libsodium_790619,bug_libzmq_464933,bug_llamacpp_a1798c,bug_llvm_8f6f63,\
+bug_mariadb_d38f97,bug_monero_83d90c,bug_mongoose_7167b1,bug_ninja_c81aa3,\
+bug_opencv_da5593,bug_openssl_6bff03,bug_openvpn_730aac,bug_osquery_29f0ef,\
+bug_pcl_5d67c6,bug_php_cca7f6,bug_postgresql_dee477,bug_pybind11_a348fd,\
+bug_radare2_7cb654,bug_rapidjson_297637,bug_spdlog_c8143c,bug_sqlite3_aa5734,\
+bug_stb_218669,bug_tdengine_e31c91,bug_thrift-cpp_60b518,\
+bug_uwebsockets_05e6c8,bug_vlc_c71895,bug_wazuh_89f2b8,bug_zstd_960cfc}"
 FUZZERS="${FUZZERS:-libafl_reusing,storfuzz}"
 TRIALS="${TRIALS:-1}"
 MAX_CYCLES="${MAX_CYCLES:-96}"
