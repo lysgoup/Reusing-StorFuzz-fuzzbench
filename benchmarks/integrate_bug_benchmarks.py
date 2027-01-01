@@ -413,7 +413,16 @@ PROJECT_PATCHES = {
     },
     'mariadb': {
         # -fsanitize=vptr needs the RTTI that parts of mariadb build without.
-        'build.sh': [_extra_flags('-fno-sanitize=vptr')],
+        # Its shared modules link with --no-undefined unless WITH_ASAN is on,
+        # and clang 15, the coverage build's, adds the static part of the
+        # ASan runtime to them, whose __asan_* then stay undefined there.
+        'build.sh': [_extra_flags('-fno-sanitize=vptr'),
+                     ('\ncmake ../ -DDISABLE_SHARED=ON -LH\n',
+                      '\nMARIADB_CMAKE_ARGS=  # bug-benchmark\n'
+                      'if [ "$FUZZER" = coverage ]; then '
+                      'MARIADB_CMAKE_ARGS=-DWITH_ASAN=ON; fi\n'
+                      'cmake ../ -DDISABLE_SHARED=ON $MARIADB_CMAKE_ARGS -LH\n',
+                      '$MARIADB_CMAKE_ARGS')],
         # json_locate_key() takes the json_engine_t to use first since
         # December 2026.
         'fuzz_json.c': [(r'\n  json_locate_key\(fuzz_str, ',
@@ -639,6 +648,15 @@ PROJECT_PATCHES = {
                       "\nsed -i 's/$(CC) -r -nostdlib $(CFLAGS)/clang -r "
                       "-nostdlib/' libr/Makefile\nsys/static.sh",
                       'clang -r -nostdlib')],
+    },
+    'rapidjson': {
+        # The coverage build's clang 15 does not know some warnings that
+        # NO_ERROR names, and the tests' -Werror turns that into an error.
+        'build.sh': [('\nexport LDFLAGS="-pthread"\n',
+                      '\nif [ "$FUZZER" = coverage ]; then  # bug-benchmark\n'
+                      '  NO_ERROR="$NO_ERROR -Wno-unknown-warning-option"\n'
+                      'fi\nexport LDFLAGS="-pthread"\n',
+                      'NO_ERROR -Wno-unknown-warning-option')],
     },
     'ruby': {
         # ruby dropped the vendored ryu.h that its fuzz_json.c includes, and
