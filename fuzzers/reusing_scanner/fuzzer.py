@@ -55,21 +55,21 @@ _STATIC_SYSTEM_LIBS = {
     'proj4_proj_crs_to_crs_fuzzer':
         ['libssl.a', 'libcrypto.a', 'libsqlite3.a', 'libz.a'],
     # The fuzzers link -l:libicu*.a; configure also links readline.
-    'bug_postgresql_dee477':
+    'bug_postgresql_8a892d':
         ['libicui18n.a', 'libicuuc.a', 'libicudata.a', 'libreadline.so'],
     # Only configure links it (--enable-plugin-auth-pam); the fuzzers do not.
-    'bug_openvpn_730aac': ['libpam.so'],
+    'bug_openvpn_cc46e0': ['libpam.so'],
     # Too many functions for the taint build to learn in _MAX_TAINT_BUILDS:
     # GNU ld names a few per object and then says "more undefined references".
-    'bug_freerdp_e6bf43': ['libssl.a', 'libcrypto.a'],
-    'bug_mariadb_d38f97': ['libssl.a', 'libcrypto.a'],
+    'bug_freerdp_2cdf01': ['libssl.a', 'libcrypto.a'],
+    'bug_mariadb_a31c18': ['libssl.a', 'libcrypto.a'],
     # OpenSSL and Boost, which its Dockerfile builds into /usr/local.
-    'bug_monero_83d90c': ['/usr/local/lib/' + lib for lib in (
+    'bug_monero_a9f6af': ['/usr/local/lib/' + lib for lib in (
         'libssl.a', 'libcrypto.a', 'libboost_chrono.a', 'libboost_date_time.a',
         'libboost_filesystem.a', 'libboost_locale.a',
         'libboost_program_options.a', 'libboost_regex.a',
         'libboost_serialization.a', 'libboost_system.a', 'libboost_thread.a')],
-    'bug_pybind11_a348fd': [
+    'bug_pybind11_99472b': [
         '/usr/local/lib/python3.10/config-3.10-x86_64-linux-gnu/'
         'libpython3.10.a'
     ],
@@ -180,35 +180,35 @@ _UNDEFINED_REGEX = re.compile(
 #    engine library as well).
 _BUG_BENCHMARK_FIXES = {
     'bug_arrow_24c34b': {},
-    'bug_capstone_111bc1': {},
-    'bug_coturn_ccfeaa': {},
+    'bug_capstone_711734': {},
+    'bug_coturn_ff7034': {},
     # SANITIZER=address would make its build.sh configure with ASan, which
     # angora-clang cannot link: every configure link test fails.
-    'bug_cpython3_8eace6': {'env': {'SANITIZER': 'none'}, 'stack_mb': 256},
+    'bug_cpython3_92dbd0': {'env': {'SANITIZER': 'none'}, 'stack_mb': 256},
     # Clang 11's thread safety analysis does not follow a deferred lock.
-    'bug_duckdb_1855fd': {'flags': '-Wno-thread-safety-analysis'},
+    'bug_duckdb_cab8be': {'flags': '-Wno-thread-safety-analysis'},
     'bug_flatbuffers_0eece1': {},
-    'bug_freerdp_e6bf43': {'taint_builds': 10},
-    'bug_git_dec13a': {},
-    'bug_imagemagick_b2a132': {'hide_openmp': True},
+    'bug_freerdp_2cdf01': {'taint_builds': 10},
+    'bug_git_b8df99': {},
+    'bug_imagemagick_f9454c': {'hide_openmp': True},
     'bug_janus-gateway_0ff90f': {},
-    'bug_json_8b44d8': {},
+    'bug_json_e6074a': {},
     'bug_leveldb_294655': {},
-    'bug_libphonenumber_48eba2': {'fast_programs': ['/usr/local/bin/protoc']},
-    'bug_libsodium_790619': {},
-    'bug_llamacpp_a1798c': {'hide_openmp': True},
+    'bug_libphonenumber_ab26fc': {'fast_programs': ['/usr/local/bin/protoc']},
+    'bug_libsodium_6168c1': {},
+    'bug_llamacpp_2836c2': {'hide_openmp': True},
     # SANITIZER=address would make it build LLVM with ASan, under which the
     # instrumented tblgen its build runs crashes.
-    'bug_llvm_8f6f63': {'env': {'SANITIZER': 'none'},
+    'bug_llvm_39daf4': {'env': {'SANITIZER': 'none'},
                         'fast_programs': ['/src/build/bin/*-tblgen'],
                         'stack_mb': 256},
-    'bug_mariadb_d38f97': {'taint_builds': 10},
-    'bug_monero_83d90c': {'link_flags': '-Wl,--allow-multiple-definition',
+    'bug_mariadb_a31c18': {'taint_builds': 10},
+    'bug_monero_a9f6af': {'link_flags': '-Wl,--allow-multiple-definition',
                           'taint_builds': 10},
     'bug_ninja_c81aa3': {},
-    'bug_opencv_da5593': {},
-    'bug_openssl_6bff03': {},
-    'bug_openvpn_730aac': {},
+    'bug_opencv_1f6d72': {},
+    'bug_openssl_f70aa6': {},
+    'bug_openvpn_cc46e0': {},
     'bug_osquery_29f0ef': {
         'fast_programs': [
             '/src/osquery/build/libs/src/grpc/**/' + program
@@ -221,27 +221,27 @@ _BUG_BENCHMARK_FIXES = {
         'taint_builds': 10,
         'weak_main': True,
     },
-    'bug_pcl_5d67c6': {},
-    'bug_php_cca7f6': {'env': {'MAKEFLAGS': 'BUILD_CC=clang'}},
+    'bug_pcl_d80bc8': {},
+    'bug_php_690a86': {'env': {'MAKEFLAGS': 'BUILD_CC=clang'}},
     # By path: angora-clang++ drops -lstdc++.
     # The libpq it builds exports only its plain names: the taint link learns
     # those a few at a time.
-    'bug_postgresql_dee477': {
+    'bug_postgresql_8a892d': {
         'link_flags': '/usr/lib/x86_64-linux-gnu/libstdc++.so.6',
         'taint_builds': 10,
     },
-    'bug_pybind11_a348fd': {},
-    'bug_radare2_7cb654': {},
+    'bug_pybind11_99472b': {},
+    'bug_radare2_8be89a': {},
     'bug_rapidjson_297637': {'flags': '-Wno-unknown-warning-option'},
-    'bug_sqlite3_aa5734': {},
-    'bug_tdengine_e31c91': {'link_flags': '-lrt'},
-    'bug_thrift-cpp_60b518': {},
-    'bug_uwebsockets_05e6c8': {},
+    'bug_sqlite3_d30fb6': {},
+    'bug_tdengine_1318da': {'link_flags': '-lrt'},
+    'bug_thrift-cpp_afa85a': {},
+    'bug_uwebsockets_830999': {},
     # The taint build's configure found no png_set_alpha_mode in -lpng where
     # the fast build's did, and left libpng_plugin out.
-    'bug_vlc_c71895': {'env': {'ac_cv_lib_png_png_set_alpha_mode': 'yes'}},
-    'bug_wazuh_89f2b8': {},
-    'bug_zstd_960cfc': {},
+    'bug_vlc_ed2f14': {'env': {'ac_cv_lib_png_png_set_alpha_mode': 'yes'}},
+    'bug_wazuh_d33e9a': {},
+    'bug_zstd_9943ea': {},
 }
 
 _GLIBC_DIR = '/lib/x86_64-linux-gnu'

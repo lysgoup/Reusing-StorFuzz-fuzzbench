@@ -14,8 +14,6 @@
 """Integration code for clang source-based coverage builds."""
 
 import os
-import shutil
-import subprocess
 
 from fuzzers import utils
 
@@ -30,53 +28,26 @@ LIBFUZZER = '/usr/lib/libFuzzer.a'
 BUG_BENCHMARK_PREFIX = 'bug_'
 BUG_BENCHMARK_LIBFUZZER = '/usr/lib/libFuzzer-bug-benchmark.a'
 BUG_BENCHMARK_LIBFUZZER_SCRIPT = 'INPUT({} -lc++ -lpthread)\n'
-# With 'weak_main', the script names a copy of libFuzzer.a whose main is
-# weak, for programs with a main of their own, and in which a weak
-# LLVMFuzzerTestOneInput stands in for the one those programs lack.
-BUG_BENCHMARK_LIBFUZZER_WEAK_MAIN = '/usr/lib/libFuzzer-weak-main.a'
-BUG_BENCHMARK_NO_TARGET_STUB = (
-    '__attribute__((weak)) int LLVMFuzzerTestOneInput('
-    'const unsigned char *data, unsigned long size) { return 0; }\n')
 
 # bug-benchmark: flags appended to CFLAGS and CXXFLAGS ('flags') or to
-# CXXFLAGS only ('cxxflags'), for what clang 15 does differently, and
-# 'weak_main' (above).
+# CXXFLAGS only ('cxxflags'), for what clang 15 does differently.
 BUG_BENCHMARK_FLAGS = {
     # Compiles its fuzz target without -std; clang 15 defaults to C++14.
     'bug_ninja_c81aa3': {'cxxflags': ['-std=c++17']},
     # Same for its harnesses, which build.sh compiles with $CXX $CXXFLAGS
     # after the CMake build (which sets its own -std).
-    'bug_duckdb_1855fd': {'cxxflags': ['-std=c++17']},
-    # Its CMake requires PIE links, which clang 15 does not default to, and
-    # it links $LIB_FUZZING_ENGINE into every program it builds, protoc
-    # among them, which have a main of their own.
-    'bug_osquery_29f0ef': {'flags': ['-fPIC'], 'weak_main': True},
+    'bug_duckdb_cab8be': {'cxxflags': ['-std=c++17']},
     # _freeze_module, run during the build, trips array-bounds in
     # Python/typecache.c and -fno-sanitize-recover stops the build.
-    'bug_cpython3_8eace6': {'flags': ['-fno-sanitize=array-bounds']},
+    'bug_cpython3_92dbd0': {'flags': ['-fno-sanitize=array-bounds']},
 }
-
-
-def _weak_main_libfuzzer():
-    """Returns a copy of libFuzzer.a with a weak main and a weak
-    LLVMFuzzerTestOneInput."""
-    libfuzzer = BUG_BENCHMARK_LIBFUZZER_WEAK_MAIN
-    shutil.copy(LIBFUZZER, libfuzzer)
-    subprocess.check_call(['objcopy', '--weaken-symbol=main', libfuzzer])
-    stub = libfuzzer + '-no-target.o'
-    subprocess.run(['clang', '-x', 'c', '-c', '-O2', '-fPIC', '-', '-o', stub],
-                   input=BUG_BENCHMARK_NO_TARGET_STUB.encode(),
-                   check=True)
-    subprocess.check_call(['ar', 'rs', libfuzzer, stub])
-    return libfuzzer
 
 
 def _set_up_bug_benchmark(benchmark):
     """Applies the bug-benchmark settings above to the environment."""
     fixes = BUG_BENCHMARK_FLAGS.get(benchmark, {})
-    libfuzzer = _weak_main_libfuzzer() if fixes.get('weak_main') else LIBFUZZER
     with open(BUG_BENCHMARK_LIBFUZZER, 'w', encoding='utf-8') as file:
-        file.write(BUG_BENCHMARK_LIBFUZZER_SCRIPT.format(libfuzzer))
+        file.write(BUG_BENCHMARK_LIBFUZZER_SCRIPT.format(LIBFUZZER))
     os.environ['FUZZER_LIB'] = BUG_BENCHMARK_LIBFUZZER
     utils.append_flags('CFLAGS', fixes.get('flags', []))
     utils.append_flags('CXXFLAGS',

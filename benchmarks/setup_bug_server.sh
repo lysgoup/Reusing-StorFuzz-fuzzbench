@@ -1,6 +1,6 @@
 #!/bin/bash
-# Final server setup for the 45 bug-finding benchmarks (public corpus available,
-# systemd excluded): integrate, build with libafl_reusing and storfuzz, and
+# Final server setup for the 44 bug-finding benchmarks (public corpus available,
+# systemd and osquery excluded): integrate, build with libafl_reusing and storfuzz, and
 # download the public ClusterFuzz corpora as seeds.
 #
 # Usage (from the repo root, after `git pull`):
@@ -20,7 +20,7 @@ LOG_DIR="$PWD/bug-build-logs/$STAMP"
 PROJECTS=arrow,capstone,coturn,cpp-httplib,cpython3,duckdb,flatbuffers,fmt,\
 freerdp,git,imagemagick,janus-gateway,json,leveldb,libgit2,libphonenumber,\
 libsodium,libzmq,llamacpp,llvm,mariadb,monero,mongoose,mysql-server,ninja,\
-opencv,openssl,openvpn,osquery,pcl,php,poco,postgresql,pybind11,radare2,\
+opencv,openssl,openvpn,pcl,php,poco,postgresql,pybind11,radare2,\
 rapidjson,spdlog,sqlite3,stb,tdengine,thrift-cpp,uwebsockets,vlc,wazuh,zstd
 
 if [[ -f .venv/bin/activate ]]; then
@@ -28,7 +28,7 @@ if [[ -f .venv/bin/activate ]]; then
 fi
 export PYTHONPATH=.
 
-echo "[1/4] Integrating 45 benchmarks"
+echo "[1/4] Integrating 44 benchmarks"
 python3 benchmarks/integrate_bug_benchmarks.py -o "$PROJECTS"
 
 # Benchmark names (bug_<project>_<hash6>) of exactly these projects.

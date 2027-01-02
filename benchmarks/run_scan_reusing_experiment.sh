@@ -21,7 +21,7 @@
 # Env:
 #   BASE_CONFIG     config.yaml        filestores etc. are taken from it
 #   SEED_DIR        ./_data            <SEED_DIR>/<benchmark>/ seeds
-#   BENCHMARKS      the 42 below       comma-separated (the bug
+#   BENCHMARKS      the 41 below       comma-separated (the bug
 #                                      benchmarks reusing_scanner builds)
 #   FUZZERS         libafl_reusing,storfuzz
 #   TRIALS          1                  phase-2 trials per fuzzer/benchmark
@@ -35,6 +35,8 @@
 #   SCAN_TIME       86400              phase-1 upper bound per scan
 #   TAG             MMDD-HHMM          experiment names: scan-<TAG>, fuzz-<TAG>
 #   RUNNERS_CPUS / MEASURERS_CPUS / RUNNERS_CPUS_OFFSET   as -r / -m / -o
+#   CONCURRENT_BUILDS  30              images built at once (lower it if
+#                                      builds are OOM-killed)
 #   SKIP_SCAN=1     reuse scan-<TAG> from an earlier run
 #   SCAN_EXP / FUZZ_EXP   override the two experiment names
 set -euo pipefail
@@ -62,18 +64,18 @@ fi
 cd "$(dirname "$0")/.."
 BASE_CONFIG="${BASE_CONFIG:-config.yaml}"
 SEED_DIR="$(realpath -m "${SEED_DIR:-$PWD/_data}")"
-BENCHMARKS="${BENCHMARKS:-bug_capstone_111bc1,bug_coturn_ccfeaa,\
-bug_cpp-httplib_3b6db5,bug_cpython3_8eace6,bug_duckdb_1855fd,\
-bug_flatbuffers_0eece1,bug_fmt_3c181a,bug_freerdp_e6bf43,bug_git_dec13a,\
-bug_imagemagick_b2a132,bug_janus-gateway_0ff90f,bug_json_8b44d8,\
-bug_leveldb_294655,bug_libgit2_7d179f,bug_libphonenumber_48eba2,\
-bug_libsodium_790619,bug_libzmq_464933,bug_llamacpp_a1798c,bug_llvm_8f6f63,\
-bug_mariadb_d38f97,bug_monero_83d90c,bug_mongoose_7167b1,bug_ninja_c81aa3,\
-bug_opencv_da5593,bug_openssl_6bff03,bug_openvpn_730aac,bug_osquery_29f0ef,\
-bug_pcl_5d67c6,bug_php_cca7f6,bug_postgresql_dee477,bug_pybind11_a348fd,\
-bug_radare2_7cb654,bug_rapidjson_297637,bug_spdlog_c8143c,bug_sqlite3_aa5734,\
-bug_stb_218669,bug_tdengine_e31c91,bug_thrift-cpp_60b518,\
-bug_uwebsockets_05e6c8,bug_vlc_c71895,bug_wazuh_89f2b8,bug_zstd_960cfc}"
+BENCHMARKS="${BENCHMARKS:-bug_capstone_711734,bug_coturn_ff7034,\
+bug_cpp-httplib_543d05,bug_cpython3_92dbd0,bug_duckdb_cab8be,\
+bug_flatbuffers_0eece1,bug_fmt_d71483,bug_freerdp_2cdf01,bug_git_b8df99,\
+bug_imagemagick_f9454c,bug_janus-gateway_0ff90f,bug_json_e6074a,\
+bug_leveldb_294655,bug_libgit2_8ec354,bug_libphonenumber_ab26fc,\
+bug_libsodium_6168c1,bug_libzmq_464933,bug_llamacpp_2836c2,bug_llvm_39daf4,\
+bug_mariadb_a31c18,bug_monero_a9f6af,bug_mongoose_cc0d81,bug_ninja_c81aa3,\
+bug_opencv_1f6d72,bug_openssl_f70aa6,bug_openvpn_cc46e0,\
+bug_pcl_d80bc8,bug_php_690a86,bug_postgresql_8a892d,bug_pybind11_99472b,\
+bug_radare2_8be89a,bug_rapidjson_297637,bug_spdlog_c8143c,bug_sqlite3_d30fb6,\
+bug_stb_218669,bug_tdengine_1318da,bug_thrift-cpp_afa85a,\
+bug_uwebsockets_830999,bug_vlc_ed2f14,bug_wazuh_d33e9a,bug_zstd_9943ea}"
 FUZZERS="${FUZZERS:-libafl_reusing,storfuzz}"
 TRIALS="${TRIALS:-1}"
 MAX_CYCLES="${MAX_CYCLES:-96}"
@@ -153,6 +155,7 @@ cpu_args=()
 [[ -n "${MEASURERS_CPUS:-}" ]] && cpu_args+=(--measurers-cpus "$MEASURERS_CPUS")
 [[ -n "${RUNNERS_CPUS_OFFSET:-}" ]] &&
   cpu_args+=(--runners-cpus-offset "$RUNNERS_CPUS_OFFSET")
+[[ -n "${CONCURRENT_BUILDS:-}" ]] && cpu_args+=(--concurrent-builds "$CONCURRENT_BUILDS")
 
 run_experiment() {  # <config> <name> <fuzzers...>
   local config="$1" name="$2"
